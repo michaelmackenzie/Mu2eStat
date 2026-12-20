@@ -98,3 +98,18 @@ class TestMcpServer(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCoreBudget(unittest.TestCase):
+    def test_budget_blocks_and_releases(self):
+        from mu2estat.mcp_server import _CoreBudget
+        b = _CoreBudget(4)
+        self.assertEqual(b.acquire(3, 1), 3)
+        self.assertEqual(b.acquire(2, 0.2), 0)      # would exceed 4: times out
+        self.assertEqual(b.acquire(1, 1), 1)
+        b.release(3)
+        self.assertEqual(b.acquire(10, 0.2), 0)     # clamped to the cap (4) but 1 core is still in use
+        b.release(1)
+        self.assertEqual(b.acquire(10, 1), 4)       # clamped to the cap, runs alone
+        b.release(4)
+        self.assertEqual(b.used, 0)

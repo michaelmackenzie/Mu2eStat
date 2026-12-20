@@ -91,7 +91,7 @@ Transports: stdio (default) and streamable HTTP (`--transport http --host 127.0.
 
 Builds and tasks run as subprocesses of the command line (`python -m mu2estat build|run ... --json`) with a `timeout`
 parameter in seconds (default 1800 for tasks, 600 for builds); a ROOT crash or timeout comes back as `status: error`
-and cannot take the server down. Output directories default under `$MU2ESTAT_WORK_ROOT` (else `$TMPDIR/mu2estat`, else
+and cannot take the server down. Concurrent runs share a core budget, `$MU2ESTAT_MAX_CORES` (default 8): each run reserves its `jobs` parameter (else 1) and waits while the budget is used up. Output directories default under `$MU2ESTAT_WORK_ROOT` (else `$TMPDIR/mu2estat`, else
 `/tmp/$USER/mu2estat`); an existing non-empty `out_dir` is refused unless `overwrite=true`. Paths are on the server's host.
 
 Claude Code client configuration (stdio; the server must run in the Combine environment):

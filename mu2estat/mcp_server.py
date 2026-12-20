@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from . import __version__, env, runner
@@ -82,7 +83,49 @@ def _kv(flag, d):
     return out
 
 
-def _run_cli(args, json_path, timeout):
+class _CoreBudget:
+    """Server-wide cap on cores used by concurrent runs (shared interactive nodes have a core limit).
+
+    Each run reserves `cores` (its `jobs` parameter, else 1) out of MU2ESTAT_MAX_CORES (default 8) and waits
+    while the budget is exhausted; a request above the cap is clamped to the cap so it can still run alone.
+    """
+
+    def __init__(self, total):
+        self.total = max(1, int(total))
+        self.used = 0
+        self._cv = threading.Condition()
+
+    def acquire(self, cores, timeout):
+        cores = min(max(1, int(cores)), self.total)
+        with self._cv:
+            if not self._cv.wait_for(lambda: self.used + cores <= self.total, timeout=timeout):
+                return 0
+            self.used += cores
+        return cores
+
+    def release(self, cores):
+        with self._cv:
+            self.used -= cores
+            self._cv.notify_all()
+
+
+CORES = _CoreBudget(os.environ.get("MU2ESTAT_MAX_CORES", "8"))
+
+
+def _run_cli(args, json_path, timeout, cores=1):
+    """Run `python -m mu2estat <args> --json json_path` within the core budget; return the result contract."""
+    t0 = time.monotonic()
+    got = CORES.acquire(cores, timeout)
+    if not got:
+        return result("error", f"timeout: waited {timeout} s for {cores} free core(s) (MU2ESTAT_MAX_CORES={CORES.total}); "
+                      "other runs are still active", timed_out=True)
+    try:
+        return _run_cli_now(args, json_path, max(1.0, timeout - (time.monotonic() - t0)))
+    finally:
+        CORES.release(got)
+
+
+def _run_cli_now(args, json_path, timeout):
     """Run `python -m mu2estat <args> --json json_path` in its own process group; return the result contract."""
     os.makedirs(os.path.dirname(json_path), exist_ok=True)
     if os.path.exists(json_path):
@@ -170,7 +213,12 @@ def run_task(task, model=None, card=None, params=None, out_dir=None, builder=Non
         return result("error", err)
     args = ["run", task, "--out", out] + _kv("--param", params)
     args += ["--model", model] if model else ["--builder", os.path.abspath(builder)] + _kv("--build-param", build_params)
-    return _run_cli(args, os.path.join(out, "mcp_result.json"), timeout)
+    cores = (params or {}).get("jobs", 1)
+    try:
+        cores = int(cores)
+    except (TypeError, ValueError):
+        cores = 1
+    return _run_cli(args, os.path.join(out, "mcp_result.json"), timeout, cores=cores)
 
 
 def _card_summary(card):
