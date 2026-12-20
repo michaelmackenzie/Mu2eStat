@@ -1,0 +1,18 @@
+# Combine + ROOT + Mu2eStat dependencies, from conda-forge.
+#   micromamba create -p <prefix> -f env/environment.yml     (see env/README.md)
+#
+# root_base is pinned to 6.36: with cms-combine 11.x on ROOT 6.38/6.40 the observed AsymptoticLimits step throws a RooFit
+# strict-range exception ("Value X is outside the default range [0,Y] of r"). 6.36 passes every test, including
+# autoMCStats. Relax the pin only after re-running the Mu2eStat tests on the newer ROOT.
+name: mu2estat
+channels:
+  - conda-forge
+dependencies:
+  - python>=3.12
+  - cms-combine=11.1
+  - root_base=6.36
+  - numpy
+  - scipy
+  - uproot
+  - matplotlib-base
+  - fastmcp        # for the MCP server (phase 4); not needed by the CLI

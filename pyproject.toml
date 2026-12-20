@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mu2estat"
+version = "0.1.0"
+description = "Statistics layer for Mu2e Combine analyses: model building (mu2ecombine) and Combine studies (mu2estat)"
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy", "uproot", "matplotlib"]
+# ROOT (PyROOT) and cms-combine come from the conda environment (env/environment.yml), not from pip.
+
+[project.optional-dependencies]
+mcp = ["fastmcp"]
+
+[tool.setuptools]
+packages = ["mu2ecombine", "mu2estat", "mu2estat.studies"]
