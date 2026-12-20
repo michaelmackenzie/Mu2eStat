@@ -1,0 +1,142 @@
+"""Command line: python -m mu2estat {list,describe,env,build,run}.
+
+Every command that does work can write the result contract as JSON (--json); the exit status is 0 for status 'success'
+and 1 otherwise, so a workflow can use either. An MCP server wraps the same functions (tasks.run_task, builders.build_model).
+"""
+
+import argparse
+import json
+import os
+import sys
+
+from . import __version__, builders, env, runner
+from .studies._common import result
+from .tasks import TASKS, ParamError, run_task
+
+
+def _emit(res, path=None, quiet=False):
+    if path:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        runner.write_json(path, res)
+    if not quiet:
+        print(res["message"] if res["message"] else res["status"])
+        for k, v in res["metadata"].items():
+            if isinstance(v, (int, float, str)) and not isinstance(v, bool) and k not in ("task",):
+                print(f"  {k}: {v}")
+    return 0 if res["status"] == "success" else 1
+
+
+def cmd_list(args):
+    if args.json:
+        print(json.dumps([t.to_dict() for t in TASKS.values()], indent=1))
+    else:
+        for t in TASKS.values():
+            print(f"{t.name:22s} {t.description}")
+    return 0
+
+
+def cmd_describe(args):
+    if args.task not in TASKS:
+        print(f"unknown task '{args.task}'; available: {sorted(TASKS)}", file=sys.stderr)
+        return 2
+    t = TASKS[args.task]
+    if args.json:
+        print(json.dumps(t.to_dict(), indent=1))
+        return 0
+    print(f"{t.name}: {t.description}\nmetrics: {', '.join(t.metrics)}\nparameters (--param name=value):")
+    print("  model      model directory, datacard or workspace (--model)")
+    for p in t.params:
+        extra = f" [{p.minimum}, {p.maximum}]" if p.minimum is not None or p.maximum is not None else ""
+        extra += f" choices {list(p.choices)}" if p.choices else ""
+        print(f"  {p.name:15s} {p.kind:6s} default {p.default!r}{extra}: {p.description}")
+    return 0
+
+
+def cmd_env(args):
+    rep = env.environment_report()
+    if args.json:
+        print(json.dumps(runner.json_safe(rep), indent=1))
+    else:
+        for k, v in rep.items():
+            print(f"{k}: {v}")
+    return 0 if rep["ok"] else 1
+
+
+def do_build(builder, params, out):
+    """Build a model; returns the result contract with the model directory in metadata."""
+    try:
+        model_dir = builders.build_model(builder, out, params)
+    except (builders.BuilderError, ValueError) as e:
+        return result("error", str(e))
+    meta = {"model_dir": model_dir, "card": os.path.join(model_dir, "combined.txt")}
+    mj = os.path.join(model_dir, "model.json")
+    if os.path.isfile(mj):
+        with open(mj) as f:
+            summary = json.load(f)
+        meta.update(pois={k: list(v) for k, v in summary.get("pois", {}).items()}, channels=list(summary.get("channels", {})))
+    return result("success", f"model written to {model_dir}", files=[meta["card"]] + ([mj] if os.path.isfile(mj) else []), **meta)
+
+
+def cmd_build(args):
+    res = do_build(args.builder, args.param, args.out)
+    return _emit(res, args.json)
+
+
+def cmd_run(args):
+    params = {}
+    try:
+        for item in args.param or ():
+            if "=" not in item:
+                raise ParamError(f"parameter {item!r} is not of the form name=value")
+            k, v = item.split("=", 1)
+            params[k.strip()] = v.strip()
+    except ParamError as e:
+        return _emit(result("error", str(e)), args.json)
+    workdir = args.out or os.path.join(os.getcwd(), f"mu2estat_{args.task}")
+    model = args.model
+    if args.builder:
+        b = do_build(args.builder, args.build_param, os.path.join(workdir, "model"))
+        if b["status"] != "success":
+            return _emit(b, args.json)
+        model = b["metadata"]["model_dir"]
+    if not model:
+        return _emit(result("error", "give --model or --builder"), args.json)
+    res = run_task(args.task, model, workdir, params)
+    return _emit(res, args.json)
+
+
+def make_parser():
+    p = argparse.ArgumentParser(prog="python -m mu2estat", description="Mu2eStat: Combine studies for Mu2e analyses")
+    p.add_argument("--version", action="version", version=f"mu2estat {__version__}")
+    sub = p.add_subparsers(dest="command", required=True)
+    s = sub.add_parser("list", help="list the tasks")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_list)
+    s = sub.add_parser("describe", help="describe one task: parameters, defaults, metrics")
+    s.add_argument("task")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_describe)
+    s = sub.add_parser("env", help="report the Combine/ROOT environment")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_env)
+    s = sub.add_parser("build", help="build a model with a builder file")
+    s.add_argument("--builder", required=True, help="builder .py file or module defining build(outdir, **params)")
+    s.add_argument("--param", action="append", help="builder parameter name=value (repeatable)")
+    s.add_argument("--out", required=True, help="output directory")
+    s.add_argument("--json", help="write the result contract to this file")
+    s.set_defaults(func=cmd_build)
+    s = sub.add_parser("run", help="run a task on a model")
+    s.add_argument("task", help=f"one of: {', '.join(TASKS)}")
+    s.add_argument("--model", help="model directory, datacard or workspace")
+    s.add_argument("--builder", help="build the model first with this builder (into <out>/model)")
+    s.add_argument("--build-param", action="append", help="builder parameter name=value (with --builder)")
+    s.add_argument("--param", action="append", help="task parameter name=value (repeatable; see `describe`)")
+    s.add_argument("--out", help="work directory (default: ./mu2estat_<task>)")
+    s.add_argument("--json", help="write the result contract to this file")
+    s.set_defaults(func=cmd_run)
+    return p
+
+
+def main(argv=None):
+    args = make_parser().parse_args(argv)
+    return args.func(args)

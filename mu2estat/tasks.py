@@ -1,0 +1,204 @@
+"""Task registry: the single source for the CLI and the (future) MCP server.
+
+Each TaskSpec names a study function, its parameters (type, default, bounds), and the metrics it puts in `metadata`.
+The pattern mirrors analysis-mcp's AnalysisSpec/ParamSpec. `run_task` validates and coerces parameters, calls the study
+and always returns the result contract `{status, files, message, metadata}` (it never raises).
+"""
+
+import inspect
+import os
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from . import studies
+from .studies._common import result
+
+KINDS = ("number", "int", "text", "bool")
+
+
+class ParamError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class ParamSpec:
+    name: str
+    description: str
+    kind: str = "number"            # number | int | text | bool
+    default: Any = None             # None: not set (the study's own default applies)
+    minimum: float = None
+    maximum: float = None
+    choices: tuple = ()
+
+    def coerce(self, value):
+        """Convert (a string from the CLI/JSON) to the parameter type and check bounds/choices."""
+        try:
+            if self.kind == "bool":
+                if isinstance(value, str):
+                    v = value.strip().lower()
+                    if v not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
+                        raise ValueError(f"cannot read {value!r} as a boolean")
+                    value = v in ("1", "true", "yes", "on")
+                value = bool(value)
+            elif self.kind == "int":
+                value = int(float(value))
+            elif self.kind == "number":
+                value = float(value)
+            else:
+                value = str(value)
+        except (TypeError, ValueError) as e:
+            raise ParamError(f"parameter {self.name}: {e}") from e
+        if self.kind in ("number", "int"):
+            if self.minimum is not None and value < self.minimum:
+                raise ParamError(f"parameter {self.name} = {value} is below the minimum {self.minimum}")
+            if self.maximum is not None and value > self.maximum:
+                raise ParamError(f"parameter {self.name} = {value} is above the maximum {self.maximum}")
+        if self.choices and value not in self.choices:
+            raise ParamError(f"parameter {self.name} = {value!r}: choose one of {list(self.choices)}")
+        return value
+
+    def schema(self):
+        t = {"number": "number", "int": "integer", "text": "string", "bool": "boolean"}[self.kind]
+        s = {"type": t, "description": self.description}
+        for k, v in (("default", self.default), ("minimum", self.minimum), ("maximum", self.maximum)):
+            if v is not None:
+                s[k] = v
+        if self.choices:
+            s["enum"] = list(self.choices)
+        return s
+
+
+@dataclass(frozen=True)
+class TaskSpec:
+    name: str
+    description: str
+    func: Callable
+    params: tuple = ()
+    metrics: tuple = ()             # metadata keys (flat) the task produces
+    needs_model: bool = True
+
+    def param(self, name):
+        return next((p for p in self.params if p.name == name), None)
+
+    def prepare(self, raw):
+        """Validate and coerce raw parameters (dict of str/values) -> kwargs for the study function."""
+        out = {}
+        for k, v in (raw or {}).items():
+            p = self.param(k)
+            if p is None:
+                raise ParamError(f"unknown parameter '{k}' for task {self.name}; available: {[q.name for q in self.params]}")
+            out[k] = p.coerce(v)
+        return out
+
+    def to_dict(self):
+        return {"name": self.name, "description": self.description, "metrics": list(self.metrics),
+                "parameters": [{"name": "model", "kind": "text", "description": "model directory (with combined.txt), a datacard, or a workspace .root", "required": True},
+                               {"name": "workdir", "kind": "text", "description": "directory for outputs (default: ./mu2estat_<task>)", "default": None}]
+                + [{"name": p.name, "kind": p.kind, "description": p.description, "default": p.default,
+                    "minimum": p.minimum, "maximum": p.maximum, "choices": list(p.choices)} for p in self.params]}
+
+    def input_schema(self):
+        """JSON schema of the task's inputs (for MCP tool definitions)."""
+        props = {"model": {"type": "string", "description": "model directory, datacard or workspace"},
+                 "workdir": {"type": "string", "description": "output directory"}}
+        props.update({p.name: p.schema() for p in self.params})
+        return {"type": "object", "properties": props, "required": ["model"], "additionalProperties": False}
+
+
+def _p(name, description, kind="number", default=None, **kw):
+    return ParamSpec(name, description, kind, default, **kw)
+
+
+CL = _p("cl", "confidence level of the limit", default=0.90, minimum=0.5, maximum=0.9999)
+R_MIN = _p("r_min", "lower bound of the signal strength (default: the model's POI range)")
+R_MAX = _p("r_max", "upper bound of the signal strength (default: the model's POI range)")
+SETP = _p("set_parameters", "extra Combine --setParameters, e.g. 'a=1,b=2'", "text", "")
+FREEZE = _p("freeze", "parameters/groups to freeze (comma list; 'allConstrainedNuisances' for statistics only)", "text", "")
+EXTRA = _p("extra_args", "extra Combine arguments, quoted as one string", "text", "")
+TIMEOUT = _p("timeout", "timeout of each Combine call [s]", "int", 300, minimum=1)
+
+LIMIT_METRICS = ("limit_obs", "limit_exp_m2", "limit_exp_m1", "limit_exp_0", "limit_exp_p1", "limit_exp_p2")
+
+TASKS = {t.name: t for t in (
+    TaskSpec("limits", "Expected (Asimov/blind) and observed upper limits on the signal strength.", studies.limits,
+             (CL, _p("data", "asimov: background-only Asimov data (the observed limit is then the median expected); blind: expected only; observed: the data in the card",
+                     "text", "asimov", choices=("asimov", "blind", "observed")),
+              R_MIN, R_MAX, _p("expect_signal", "signal strength of the Asimov data", default=0.), FREEZE, SETP, EXTRA, TIMEOUT),
+             LIMIT_METRICS),
+    TaskSpec("significance", "Expected discovery significance (Asimov data with a given signal strength) or observed significance.",
+             studies.significance,
+             (_p("signal_strength", "signal strength of the Asimov data", default=1.0),
+              _p("data", "asimov or observed", "text", "asimov", choices=("asimov", "observed")), FREEZE, SETP, EXTRA, TIMEOUT),
+             ("significance_exp", "pvalue_exp", "significance_obs", "pvalue_obs")),
+    TaskSpec("livetime_scan", "Expected limit versus exposure scale factor, through the frozen 'yieldScale' rate parameter.",
+             studies.livetime_scan,
+             (_p("scales", "comma list of scale factors (overrides min_scale/max_scale/step)", "text", ""),
+              _p("min_scale", "first scale factor", default=0.5, minimum=1e-6), _p("max_scale", "last scale factor", default=2.0),
+              _p("step", "scale factor step", default=0.5, minimum=1e-6),
+              _p("gen_model", "model that generates the background-only Asimov data (default: the fitted model)", "text", ""),
+              CL, _p("jobs", "scan points run in parallel (each is one core)", "int", 1, minimum=1, maximum=20),
+              _p("nominal_weeks", "running time of scale 1 [weeks]; 1 labels the axis by scale factor", default=1.0, minimum=1e-6),
+              _p("reference_limit", "reference limit; adds improvement = reference/expected (0: off)", default=0.0),
+              R_MIN, R_MAX, SETP, FREEZE, EXTRA, TIMEOUT,
+              _p("scale_parameter", "name of the exposure rate parameter", "text", "yieldScale")),
+             ("scales", "limits_exp_0", "nominal_scale", "n_points", "n_failed", "improvement") + LIMIT_METRICS),
+    TaskSpec("fit_range_scan", "Expected limit versus the fit range of an observable (mu2ecombine.narrow_model).", studies.fit_range_scan,
+             (_p("channels", "channels to narrow (comma list; default: the first channel)", "text", ""),
+              _p("low_edges", "lower range edges (comma list)", "text", ""), _p("high_edges", "upper range edges (comma list)", "text", ""),
+              CL, _p("jobs", "ranges run in parallel (each is one core)", "int", 1, minimum=1, maximum=20),
+              R_MIN, R_MAX, SETP, FREEZE, EXTRA, TIMEOUT),
+             ("best_low", "best_high", "limit_exp_0_best", "n_ranges", "n_failed") + LIMIT_METRICS),
+    TaskSpec("bias_test", "Signal-strength bias test: toys from a model fit with the same or another model; pull mean and width.",
+             studies.bias_test,
+             (_p("fit_model", "model the toys are fit with (default: the generating model: closure test)", "text", ""),
+              _p("toys", "number of toys", "int", 100, minimum=2), _p("seed", "random seed", "int", 123456),
+              _p("expect_signal", "signal strength the toys are generated with", default=0.),
+              _p("r_range", "fit range [-r_range, r_range] of the signal strength (default: the POI maximum)"),
+              _p("err_mode", "error used for the pull", "text", "asymmetric", choices=("asymmetric", "symmetric", "hi", "lo")),
+              _p("gen_params", "--setParameters of the generation", "text", ""), _p("fit_params", "--setParameters of the fit", "text", ""),
+              _p("gen_args", "extra Combine arguments of the generation", "text", ""), _p("fit_args", "extra Combine arguments of the fit", "text", ""),
+              FREEZE, TIMEOUT),
+             ("pull_mean", "pull_width", "pull_mean_err", "pull_width_err", "r_bias", "r_mean", "n_good", "n_toys")),
+    TaskSpec("envelope_scan", "Signal-strength likelihood scans for each function of a discretely profiled envelope and the profiled index.",
+             studies.envelope_scan,
+             (_p("index", "discrete parameter (default: the only one)", "text", ""), _p("npdfs", "number of envelope functions (default: read from the workspace)", "int", 0, minimum=0),
+              _p("r_range", "scan r in [-r_range, r_range] (default: the POI maximum)"), _p("points", "grid points", "int", 20, minimum=3),
+              EXTRA, TIMEOUT),
+             ("n_functions", "best_function", "best_fit_r_total", "envelope_max_deviation")),
+    TaskSpec("nuisance_comparison", "Expected limit with all nuisances profiled versus nuisances frozen (statistics only).",
+             studies.nuisance_comparison,
+             (_p("freeze", "what to freeze in the second fit", "text", "allConstrainedNuisances"), CL, R_MIN, R_MAX, SETP, EXTRA, TIMEOUT),
+             ("limit_exp_0", "limit_exp_0_full", "limit_exp_0_frozen", "systematic_degradation")),
+)}
+
+
+def run_task(name, model, workdir=None, params=None):
+    """Run a task: validated parameters, result contract out, never raises."""
+    spec = TASKS.get(name)
+    if spec is None:
+        return result("error", f"unknown task '{name}'; available: {sorted(TASKS)}")
+    try:
+        kwargs = spec.prepare(params)
+    except ParamError as e:
+        return result("error", str(e))
+    workdir = workdir or os.path.join(os.getcwd(), f"mu2estat_{name}")
+    try:
+        return spec.func(model, workdir, **kwargs)
+    except Exception as e:   # the study wrapper already catches; this guards the wrapper itself
+        return result("error", f"{type(e).__name__}: {e}")
+
+
+def check_registry():
+    """Problems of the registry (names/defaults not matching the study functions); empty when consistent."""
+    problems = []
+    for name, spec in TASKS.items():
+        sig = inspect.signature(getattr(spec.func, "__wrapped__", spec.func))
+        fn = {n: p.default for n, p in sig.parameters.items() if n not in ("model", "workdir")}
+        names = {p.name for p in spec.params}
+        if set(fn) != names:
+            problems.append(f"{name}: spec parameters {sorted(names)} != function parameters {sorted(fn)}")
+            continue
+        for p in spec.params:
+            if p.default != fn[p.name]:
+                problems.append(f"{name}.{p.name}: spec default {p.default!r} != function default {fn[p.name]!r}")
+    return problems
