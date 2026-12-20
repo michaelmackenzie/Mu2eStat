@@ -21,6 +21,9 @@ export PYTHONPATH=<this repository>:$PYTHONPATH      # or pip install -e .
 python -m mu2estat env                               # checks Combine, the library and ROOT
 ```
 
+`mu2ecombine.mu2e_physics` (used by analysis builders, not by the toy ones) reads the constants of Mu2eEvtAna's `plotter/physics/Mu2ePhysics.C`:
+clone Mu2eEvtAna next to this repository, or set `MU2EEVTANA_DIR` (a clone) or `MU2E_PHYSICS_HEADER` (the file).
+
 ## Quick start
 
 A *model builder* is a Python file with `build(outdir, **params) -> model directory` that writes a model with `mu2ecombine`.

@@ -442,6 +442,30 @@ def unrolled_values(path, name, nx, ny):
     return values
 
 
+class PhysicsHeaderTests(unittest.TestCase):
+    """Mu2ePhysics.C lives in Mu2eEvtAna, not in this repository: it is found through $MU2E_PHYSICS_HEADER,
+    $MU2EEVTANA_DIR or a sibling Mu2eEvtAna clone (regression: the moved package only looked in the old Mu2eEvtAna layout)."""
+
+    def test_header_search(self):
+        from mu2ecombine import physics
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "plotter", "physics"))
+            header = os.path.join(d, "plotter", "physics", "Mu2ePhysics.C")
+            open(header, "w").close()
+            keep = {k: os.environ.pop(k, None) for k in ("MU2E_PHYSICS_HEADER", "MU2EEVTANA_DIR")}
+            try:
+                os.environ["MU2EEVTANA_DIR"] = d
+                self.assertEqual(physics.physics_header(), os.path.normpath(header))
+                os.environ["MU2E_PHYSICS_HEADER"] = header
+                self.assertEqual(physics.physics_header(), os.path.normpath(header))
+                self.assertIn(os.path.normpath(header), physics.header_candidates())
+            finally:
+                for k, v in keep.items():
+                    os.environ.pop(k, None)
+                    if v is not None:
+                        os.environ[k] = v
+
+
 class TwoDimensionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
