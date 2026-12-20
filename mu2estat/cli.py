@@ -1,7 +1,7 @@
-"""Command line: python -m mu2estat {list,describe,env,build,run}.
+"""Command line: python -m mu2estat {list,describe,env,build,run,serve}.
 
 Every command that does work can write the result contract as JSON (--json); the exit status is 0 for status 'success'
-and 1 otherwise, so a workflow can use either. An MCP server wraps the same functions (tasks.run_task, builders.build_model).
+and 1 otherwise, so a workflow can use either. The MCP server (mcp_server.py, `serve`) wraps the same commands.
 """
 
 import argparse
@@ -105,6 +105,11 @@ def cmd_run(args):
     return _emit(res, args.json)
 
 
+def cmd_serve(args):
+    from .mcp_server import main as serve
+    return serve(["--transport", args.transport, "--host", args.host, "--port", str(args.port)])
+
+
 def make_parser():
     p = argparse.ArgumentParser(prog="python -m mu2estat", description="Mu2eStat: Combine studies for Mu2e analyses")
     p.add_argument("--version", action="version", version=f"mu2estat {__version__}")
@@ -134,6 +139,11 @@ def make_parser():
     s.add_argument("--out", help="work directory (default: ./mu2estat_<task>)")
     s.add_argument("--json", help="write the result contract to this file")
     s.set_defaults(func=cmd_run)
+    s = sub.add_parser("serve", help="start the MCP server (stdio by default; needs fastmcp)")
+    s.add_argument("--transport", choices=("stdio", "http", "streamable-http"), default="stdio")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=8000)
+    s.set_defaults(func=cmd_serve)
     return p
 
 

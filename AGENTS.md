@@ -11,7 +11,8 @@ Statistics layer for Mu2e Combine analyses. Read README.md first.
 - `mu2estat/builders.py`: load a builder file, coerce `k=v` params, `build_model`.
 - `mu2estat/studies/`: one module per study, each `study(model, workdir, **params) -> {status, files, message, metadata}` with `@study` (never raises, writes `result.json`). `_common.py` has the shared Combine options and model resolution.
 - `mu2estat/tasks.py`: the task registry (`TaskSpec`/`ParamSpec`), the single source for the CLI and the MCP server. `run_task` validates parameters. `check_registry()` verifies specs against function signatures.
-- `mu2estat/cli.py`: `python -m mu2estat {list,describe,env,build,run}`. An MCP server (not written yet) should be a thin wrapper over `tasks.run_task` and `cli.do_build`.
+- `mu2estat/cli.py`: `python -m mu2estat {list,describe,env,build,run}`. `serve` starts the MCP server.
+- `mu2estat/mcp_server.py` (`python -m mu2estat.mcp`): FastMCP server; tools `environment, list_tasks, describe_task, build_model, run_task, describe_model` are thin wrappers that run the CLI in a subprocess (timeout, process-group kill, out_dir/overwrite policy, `MU2ESTAT_WORK_ROOT`). Parameter schemas come only from the registry. Tests: `tests/test_mcp_server.py` (in-process `fastmcp.Client`). Adding a task needs no server change.
 - `examples/toy_builder.py`: generic builder used by tests and docs. `env/`: conda spec and lock file. `docs/`: design notes.
 
 ## Testing

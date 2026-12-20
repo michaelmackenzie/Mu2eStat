@@ -2,7 +2,7 @@
 
 The statistics layer for Mu2e analyses: build [Combine](https://cms-analysis.github.io/HiggsAnalysis-CombinedLimit/) models
 from histograms and RooFit PDFs, and run the standard studies on them (limits, significance, exposure and fit-range scans,
-bias tests, envelope scans) from Python, a command line, or (later) an MCP server.
+bias tests, envelope scans) from Python, a command line, or an MCP server.
 
 | Package | What |
 |---|---|
@@ -75,6 +75,40 @@ Every task returns (and `--json` writes) the same structure as the analysis-mcp 
 `status` is `success` or `error`; metrics are flat in `metadata`; `files` lists the outputs (Combine files, logs, figures,
 `result.json`). Tasks never raise: failures come back as `status: error` with the reason in `message`. The command line exits 0 on
 success and 1 otherwise. Combine runs as logged subprocesses (`<workdir>/logs`), one thread each.
+
+## MCP server
+
+`python -m mu2estat.mcp` (or `python -m mu2estat serve`) starts an MCP server in the Combine environment (needs `fastmcp`).
+Transports: stdio (default) and streamable HTTP (`--transport http --host 127.0.0.1 --port 8000`, endpoint `/mcp`).
+
+| Tool | What |
+|---|---|
+| `environment()` | Combine path, versions, backend, work root |
+| `list_tasks()` / `describe_task(name)` | the registry: descriptions, metrics, full parameter schema |
+| `build_model(builder, params, out_dir)` | run a builder file; result has `model_dir` in `metadata` |
+| `run_task(task, model or card, params, out_dir, builder=None, build_params=None)` | run a task; result contract |
+| `describe_model(model_dir)` | compact summary from `model.json` (or the datacard): POIs, channels, processes with yields, nuisances |
+
+Builds and tasks run as subprocesses of the command line (`python -m mu2estat build|run ... --json`) with a `timeout`
+parameter in seconds (default 1800 for tasks, 600 for builds); a ROOT crash or timeout comes back as `status: error`
+and cannot take the server down. Output directories default under `$MU2ESTAT_WORK_ROOT` (else `$TMPDIR/mu2estat`, else
+`/tmp/$USER/mu2estat`); an existing non-empty `out_dir` is refused unless `overwrite=true`. Paths are on the server's host.
+
+Claude Code client configuration (stdio; the server must run in the Combine environment):
+
+```bash
+claude mcp add mu2estat -e PYTHONPATH=<clone> -- <prefix>/bin/python -m mu2estat.mcp
+```
+
+or in `.mcp.json`:
+
+```json
+{"mcpServers": {"mu2estat": {"command": "<prefix>/bin/python", "args": ["-m", "mu2estat.mcp"],
+                              "env": {"PYTHONPATH": "<clone>", "MU2ESTAT_WORK_ROOT": "<scratch dir>"}}}}
+```
+
+(`PYTHONPATH` is not needed if the package is installed with `pip install -e <clone>`.) For a shared HTTP server, start it
+with `--transport http` and point the client at `http://<host>:<port>/mcp`.
 
 ## Tests
 

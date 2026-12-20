@@ -1,0 +1,245 @@
+"""MCP server for Mu2eStat: thin wrappers over the task registry (tasks.TASKS) and the builders.
+
+Start it in the Combine environment:  python -m mu2estat.mcp [--transport stdio|http] [--host H] [--port P]
+(or `python -m mu2estat serve ...`). Every model build and every task runs in a subprocess of the command line
+(`python -m mu2estat build|run ... --json`), so a ROOT crash or a timeout cannot take the server down and concurrent
+calls are isolated. The registry stays the single source of parameter schemas and metrics.
+"""
+
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+from . import __version__, env, runner
+from .studies._common import result
+from .tasks import TASKS, ParamError
+
+PACKAGE_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+INSTRUCTIONS = """\
+Mu2eStat: statistical analysis with Combine for Mu2e. Chain: histograms (ROOT files made by Mu2eEvtAna, outside this
+server) -> a model builder -> tasks that run Combine on the model.
+- A model builder is a Python file with build(outdir, **params) -> model directory; it uses mu2ecombine to write
+  datacards, shapes and model.json. Use build_model(builder, params, out_dir), then describe_model(model_dir).
+- Tasks (list_tasks, describe_task) take a model (a model directory with combined.txt, a datacard or a workspace) or a
+  builder to build it first. run_task returns {status, files, message, metadata}; metrics are flat in metadata.
+- Conventions: limits are on the signal strength r unless the builder defines other POIs; default CL is 0.90
+  (parameter cl); 'asimov' data is background-only unless expect_signal is set. The exposure scan needs a 'yieldScale'
+  rate parameter in the model.
+- Runs are subprocesses with a timeout parameter (seconds, whole call). Output directories default under
+  $MU2ESTAT_WORK_ROOT (else $TMPDIR, else /tmp/$USER/mu2estat); an existing non-empty out_dir is refused unless
+  overwrite=true. Call environment() first if Combine seems missing. Paths must be visible to the server's host.
+"""
+
+
+def work_root():
+    root = os.environ.get("MU2ESTAT_WORK_ROOT")
+    if not root:
+        tmp = os.environ.get("TMPDIR")
+        root = os.path.join(tmp, "mu2estat") if tmp else os.path.join("/tmp", os.environ.get("USER", "user"), "mu2estat")
+    return root
+
+
+def resolve_out_dir(out_dir, label, overwrite=False):
+    """(path, error): the output directory, defaulting under the work root; refuse a non-empty existing one."""
+    if not out_dir:
+        os.makedirs(work_root(), exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        return tempfile.mkdtemp(prefix=f"{label}_{stamp}_", dir=work_root()), None
+    out_dir = os.path.abspath(os.path.expanduser(out_dir))
+    if os.path.exists(out_dir) and not os.path.isdir(out_dir):
+        return None, f"out_dir {out_dir} exists and is not a directory"
+    if os.path.isdir(out_dir) and os.listdir(out_dir) and not overwrite:
+        return None, f"out_dir {out_dir} exists and is not empty; choose another directory or pass overwrite=true"
+    return out_dir, None
+
+
+def _sub_env():
+    e = dict(os.environ)
+    for v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        e.setdefault(v, "1")
+    e["PYTHONPATH"] = PACKAGE_ROOT + (os.pathsep + e["PYTHONPATH"] if e.get("PYTHONPATH") else "")
+    return e
+
+
+def _fmt(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (list, tuple)):
+        return ",".join(_fmt(x) for x in v)
+    return str(v)
+
+
+def _kv(flag, d):
+    out = []
+    for k, v in (d or {}).items():
+        out += [flag, f"{k}={_fmt(v)}"]
+    return out
+
+
+def _run_cli(args, json_path, timeout):
+    """Run `python -m mu2estat <args> --json json_path` in its own process group; return the result contract."""
+    os.makedirs(os.path.dirname(json_path), exist_ok=True)
+    if os.path.exists(json_path):
+        os.remove(json_path)
+    log_path = os.path.splitext(json_path)[0] + ".server.log"
+    cmd = [sys.executable, "-m", "mu2estat"] + args + ["--json", json_path]
+    with open(log_path, "w") as log:
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=_sub_env(), start_new_session=True)
+        try:
+            rc = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            return result("error", f"timeout: no result after {timeout} s (the process was killed); partial output and logs are "
+                          f"under {os.path.dirname(json_path)}; raise the timeout parameter or reduce the work",
+                          timed_out=True, log=log_path)
+    if os.path.isfile(json_path):
+        try:
+            with open(json_path) as f:
+                return json.load(f)
+        except ValueError:
+            pass
+    tail = ""
+    try:
+        with open(log_path, errors="replace") as f:
+            tail = f.read()[-600:]
+    except OSError:
+        pass
+    return result("error", f"the subprocess exited with status {rc} without a result; log {log_path}: ...{tail}", log=log_path)
+
+
+def environment():
+    rep = env.environment_report()
+    rep["mu2estat_version"] = __version__
+    rep["work_root"] = work_root()
+    return runner.json_safe(rep)
+
+
+def list_tasks():
+    return {"tasks": [{"name": t.name, "description": t.description, "metrics": list(t.metrics)} for t in TASKS.values()]}
+
+
+def describe_task(name):
+    t = TASKS.get(name)
+    if t is None:
+        return result("error", f"unknown task '{name}'; available: {sorted(TASKS)}")
+    d = t.to_dict()
+    d["input_schema"] = t.input_schema()
+    d["note"] = "run_task takes model (or card) or builder; 'model' and 'workdir' above are given by those arguments and out_dir"
+    return d
+
+
+def build_model(builder, params=None, out_dir=None, overwrite=False, timeout=600):
+    out, err = resolve_out_dir(out_dir, "model", overwrite)
+    if err:
+        return result("error", err)
+    if not os.path.exists(builder):
+        return result("error", f"builder file not found: {builder}")
+    return _run_cli(["build", "--builder", os.path.abspath(builder), "--out", out] + _kv("--param", params),
+                    os.path.join(out + ".meta", "build.json"), timeout)
+
+
+def run_task(task, model=None, card=None, params=None, out_dir=None, builder=None, build_params=None, overwrite=False, timeout=1800):
+    spec = TASKS.get(task)
+    if spec is None:
+        return result("error", f"unknown task '{task}'; available: {sorted(TASKS)}")
+    try:
+        spec.prepare(params)               # fail fast on bad parameters, before any subprocess
+    except ParamError as e:
+        return result("error", str(e))
+    model = model or card
+    if bool(model) == bool(builder):
+        return result("error", "give exactly one of model/card or builder")
+    if model:
+        model = os.path.abspath(os.path.expanduser(model))
+        if not os.path.exists(model):
+            return result("error", f"model not found: {model}")
+    elif not os.path.exists(builder):
+        return result("error", f"builder file not found: {builder}")
+    out, err = resolve_out_dir(out_dir, task, overwrite)
+    if err:
+        return result("error", err)
+    args = ["run", task, "--out", out] + _kv("--param", params)
+    args += ["--model", model] if model else ["--builder", os.path.abspath(builder)] + _kv("--build-param", build_params)
+    return _run_cli(args, os.path.join(out, "mcp_result.json"), timeout)
+
+
+def _card_summary(card):
+    """Minimal fallback summary from a datacard: bins, processes, rates, systematics names."""
+    bins, procs, rates, nuis = [], [], [], []
+    with open(card) as f:
+        for line in f:
+            w = line.split()
+            if not w:
+                continue
+            if w[0] == "bin" and bins == [] and len(w) > 1 and not procs:
+                bins = w[1:]
+            elif w[0] == "process" and not procs and not w[1].lstrip("-").isdigit():
+                procs = w[1:]
+            elif w[0] == "rate":
+                rates = w[1:]
+            elif len(w) > 2 and w[1] in ("lnN", "lnU", "shape", "shapeN2", "shape?", "gmN", "param"):
+                nuis.append(w[0])
+    return {"source": "datacard", "bins": bins, "processes": procs, "rates": rates, "nuisances": nuis}
+
+
+def describe_model(model_dir):
+    p = os.path.abspath(os.path.expanduser(model_dir))
+    d = p if os.path.isdir(p) else os.path.dirname(p)
+    mj = os.path.join(d, "model.json")
+    if os.path.isfile(mj):
+        with open(mj) as f:
+            m = json.load(f)
+        chans, nuis = {}, set()
+        for cname, c in m.get("channels", {}).items():
+            procs = {}
+            for pn, pr in c.get("processes", {}).items():
+                procs[pn] = {"rate": pr.get("rate"), "signal": bool(pr.get("signal")), "nuisances": pr.get("nuisances", [])}
+                nuis.update(pr.get("nuisances", []))
+            o = c.get("observable", {})
+            chans[cname] = {"mode": c.get("mode"), "observable": o.get("name"), "range": o.get("range"), "bins": o.get("bins"),
+                            "blind": c.get("blind"), "data": c.get("data"), "processes": procs}
+        return {"status": "success", "source": "model.json", "name": m.get("name"), "model_dir": d,
+                "pois": m.get("pois", {}), "channels": chans, "nuisances": sorted(nuis),
+                "card": os.path.join(d, "combined.txt") if os.path.isfile(os.path.join(d, "combined.txt")) else None}
+    card = p if os.path.isfile(p) and p.endswith(".txt") else os.path.join(d, "combined.txt")
+    if os.path.isfile(card):
+        s = _card_summary(card)
+        s.update(status="success", model_dir=d, card=card, note="no model.json: summary parsed from the datacard")
+        return s
+    return result("error", f"no model.json or datacard found under {p}")
+
+
+def make_server():
+    from fastmcp import FastMCP
+    mcp = FastMCP("mu2estat", instructions=INSTRUCTIONS)
+    for fn in (environment, list_tasks, describe_task, build_model, run_task, describe_model):
+        mcp.tool(fn)
+    return mcp
+
+
+TOOL_NAMES = ("environment", "list_tasks", "describe_task", "build_model", "run_task", "describe_model")
+
+
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(prog="python -m mu2estat.mcp", description="Mu2eStat MCP server (run in the Combine environment)")
+    ap.add_argument("--transport", choices=("stdio", "http", "streamable-http"), default="stdio")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8000)
+    a = ap.parse_args(argv)
+    srv = make_server()
+    if a.transport == "stdio":
+        srv.run(transport="stdio", show_banner=False)
+    else:
+        srv.run(transport="http", host=a.host, port=a.port, show_banner=False)
+    return 0
