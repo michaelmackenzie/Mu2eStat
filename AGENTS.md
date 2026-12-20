@@ -13,6 +13,7 @@ Statistics layer for Mu2e Combine analyses. Read README.md first.
 - `mu2estat/tasks.py`: the task registry (`TaskSpec`/`ParamSpec`), the single source for the CLI and the MCP server. `run_task` validates parameters. `check_registry()` verifies specs against function signatures.
 - `mu2estat/cli.py`: `python -m mu2estat {list,describe,env,build,run}`. `serve` starts the MCP server.
 - `mu2estat/mcp_server.py` (`python -m mu2estat.mcp`): FastMCP server; tools `environment, list_tasks, describe_task, build_model, run_task, describe_model` are thin wrappers that run the CLI in a subprocess (timeout, process-group kill, out_dir/overwrite policy, `MU2ESTAT_WORK_ROOT`). Parameter schemas come only from the registry. Tests: `tests/test_mcp_server.py` (in-process `fastmcp.Client`). Adding a task needs no server change.
+- `mu2estat/kit.py`: the Mu2eBO contract tools (`submit, status, results, check, describe, cancel`, registered by `make_server`, always on). Jobs are background `mu2estat run` subprocesses with disk state under `$MU2ESTAT_KIT_STATE_DIR`; metrics = the task's declared metrics from the result metadata; params route to task params if the task declares them, else builder params. Tests: `tests/test_kit.py` (`MU2ESTAT_TEST_MU2EBO` adds Mu2eBO's contract parsers). Contract rules are in Mu2eBO `core/contract.py`: the handle must equal the submitted name; a declared metric missing from `results` fails the step.
 - `examples/toy_builder.py`: generic builder used by tests and docs. `env/`: conda spec and lock file. `docs/`: design notes.
 
 ## Testing

@@ -269,13 +269,50 @@ def describe_model(model_dir):
 
 def make_server():
     from fastmcp import FastMCP
-    mcp = FastMCP("mu2estat", instructions=INSTRUCTIONS)
+    from typing import Any
+    from . import kit
+    mcp = FastMCP("mu2estat", instructions=INSTRUCTIONS, version=__version__)
     for fn in (environment, list_tasks, describe_task, build_model, run_task, describe_model):
         mcp.tool(fn)
+
+    # Mu2eBO contract tools (always on; see kit.py). Explicit annotations: the contract replies are JSON objects.
+    @mcp.tool(name="submit")
+    def submit(name: str, params: dict[str, Any], files: list[dict[str, Any]] | None = None,
+               inputs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """Mu2eBO contract: start a task run in the background; the handle is the name. params: task, builder, input_param,
+        build_params, timeout_s, task parameters and numeric builder parameters (see the kit section of the README)."""
+        return kit.submit(name, params, files, inputs)
+
+    @mcp.tool(name="status")
+    def status(handle: str) -> dict[str, Any]:
+        """Mu2eBO contract: {state: working|completed|failed|cancelled, message, poll_ms, progress}."""
+        return kit.status(handle)
+
+    @mcp.tool(name="results")
+    def results(handle: str) -> dict[str, Any]:
+        """Mu2eBO contract: {metrics, files, metadata} of a completed job (metrics: the task's declared metrics)."""
+        return kit.results(handle)
+
+    @mcp.tool(name="check")
+    def check(name: str, params: dict[str, Any], files: list[dict[str, Any]] | None = None,
+              inputs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """Mu2eBO contract preflight: {ok, message}: environment, task, builder file, parameters, input files."""
+        return kit.check(name, params, files, inputs)
+
+    @mcp.tool(name="describe")
+    def describe() -> dict[str, Any]:
+        """Mu2eBO contract: {params, metrics, accepts_lists}."""
+        return kit.describe()
+
+    @mcp.tool(name="cancel")
+    def cancel(handle: str) -> dict[str, Any]:
+        """Mu2eBO contract: kill the job's process group; {state}."""
+        return kit.cancel(handle)
     return mcp
 
 
-TOOL_NAMES = ("environment", "list_tasks", "describe_task", "build_model", "run_task", "describe_model")
+TOOL_NAMES = ("environment", "list_tasks", "describe_task", "build_model", "run_task", "describe_model",
+              "submit", "status", "results", "check", "describe", "cancel")
 
 
 def main(argv=None):

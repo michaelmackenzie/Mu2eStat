@@ -110,6 +110,46 @@ or in `.mcp.json`:
 (`PYTHONPATH` is not needed if the package is installed with `pip install -e <clone>`.) For a shared HTTP server, start it
 with `--transport http` and point the client at `http://<host>:<port>/mcp`.
 
+## Mu2eBO kit (statkit)
+
+The same server is a Mu2eBO *native contract kit*: next to the interactive tools it always offers `submit`, `status`,
+`results`, `check`, `describe` and `cancel` (Mu2eBO's evaluator contract), so a Mu2eBO study can run Combine tasks as steps
+with one `[statkit]` entry in Mu2eBO's `kits.toml` and no adapter code. (The tools are always on: they are inert unless
+called, and a second start flag would only be one more thing to forget.)
+
+- **submit(name, params, files, inputs)**: starts `python -m mu2estat run <task> --builder ...` in the background, in its own
+  process group, inside the server's core budget (`MU2ESTAT_MAX_CORES`). The handle is `name`; resubmitting the same name
+  with the same arguments returns the same handle (different arguments are refused).
+  `params` is flat: `builder` (model builder file, required), `task` (default `limits`), `input_param` (builder parameter
+  that gets the input files, default `hist_files`), `build_params` (`"k=v;k=v"`), `timeout_s` (default 3600), and anything
+  else: a task parameter if the task declares one of that name (`cl`, `expect_signal`, `jobs`, ...), otherwise a builder
+  parameter (e.g. `window_lo`). `files` + `inputs` (Mu2eBO FileRefs; `inputs` are the outputs of `files_from` steps) reach the
+  builder comma-joined in `input_param`: `file://` as a local path, `root://` unchanged.
+- **status(handle)**: `{state: working|completed|failed|cancelled, message, poll_ms, progress: null}`.
+- **results(handle)**: `{metrics, files, metadata}`; `metrics` are the task's declared metrics (`list_tasks`) that the run
+  produced as finite numbers (e.g. `limit_exp_0`), `files` are FileRefs (`file://` uris), `metadata` the task result's other fields.
+- **check**: Combine environment, task known, builder file exists, parameters valid, input files visible. **describe**:
+  parameter and metric names. **cancel**: kills the job's process group.
+- **State** is on disk under `$MU2ESTAT_KIT_STATE_DIR` (default `$MU2ESTAT_WORK_ROOT/kit`): `jobs/<handle>/job.json`, `job.log`,
+  `out/`. Status, results and cancel work after a server restart (a job still queued for cores is relaunched).
+
+Mu2eBO `kits.toml` entry (tokens resolve from the environment of the process that starts Mu2eBO; `MU2ESTAT_PREFIX` is the
+Combine environment prefix, `MU2ESTAT_DIR` this clone):
+
+```toml
+[statkit]
+command = ["${MU2ESTAT_PREFIX}/bin/python", "-m", "mu2estat.mcp"]
+env_passthrough = []
+set = { PYTHONPATH = "${MU2ESTAT_DIR}", PATH = "${MU2ESTAT_PREFIX}/bin:/usr/bin:/bin", MU2ESTAT_KIT_STATE_DIR = "${DATA_ROOT}/statkit", OPENBLAS_NUM_THREADS = "1", OMP_NUM_THREADS = "1" }
+study_keys = { builder = "path" }
+fixed_keys = { task = "string", build_params = "string", input_param = "string", timeout_s = "number", cl = "number", expect_signal = "number", jobs = "number" }
+```
+
+(plus the usual timing keys). In a study: `"kits": {"statkit": {"builder": "${ARTIFACT}/.../builder.py"}}`; a step with `"kit": "statkit"`,
+`files_from: [<histogram steps>]`, `params: {"window_lo": "window_lo"}` (a knob to a numeric builder parameter) and
+`fixed: {"task": "limits"}`. The objective names `<step>.limit_exp_0`. Tests: `tests/test_kit.py`; with
+`MU2ESTAT_TEST_MU2EBO=<Mu2eBO checkout>` the replies are also run through Mu2eBO's `core/contract.py` parsers.
+
 ## Tests
 
 ```bash
