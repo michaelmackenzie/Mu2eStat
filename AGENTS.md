@@ -1,0 +1,28 @@
+# Mu2eStat: orientation for agents
+
+Statistics layer for Mu2e Combine analyses. Read README.md first.
+
+## Layout
+- `mu2ecombine/`: model building (ROOT histograms and RooFit PDFs in, Combine datacards out). API is stable: `import mu2ecombine as mc`.
+  Moved from Mu2eEvtAna/combine (see docs/HISTORY.md). ROOT objects are its public types.
+- `mu2estat/env.py`: finds Combine, the library and ROOT; `environment_report()`; backend `local|apptainer`
+  (`MU2ESTAT_COMBINE_BACKEND`).
+- `mu2estat/runner.py`: `text2workspace`, `run_combine` -> `CombineResult`; parsers for the `limit` tree, MultiDimFit, FitDiagnostics, toys (uproot; PyROOT only for the fit-diagnostics nuisance table). Never raises.
+- `mu2estat/builders.py`: load a builder file, coerce `k=v` params, `build_model`.
+- `mu2estat/studies/`: one module per study, each `study(model, workdir, **params) -> {status, files, message, metadata}` with `@study` (never raises, writes `result.json`). `_common.py` has the shared Combine options and model resolution.
+- `mu2estat/tasks.py`: the task registry (`TaskSpec`/`ParamSpec`), the single source for the CLI and the MCP server. `run_task` validates parameters. `check_registry()` verifies specs against function signatures.
+- `mu2estat/cli.py`: `python -m mu2estat {list,describe,env,build,run}`. An MCP server (not written yet) should be a thin wrapper over `tasks.run_task` and `cli.do_build`.
+- `examples/toy_builder.py`: generic builder used by tests and docs. `env/`: conda spec and lock file. `docs/`: design notes.
+
+## Testing
+In the Combine environment (`export PATH=<env>/bin:$PATH`, no muse/pyenv/setupmu2e in the shell):
+`python -m unittest discover -s tests`. Use `OPENBLAS_NUM_THREADS=1`; keep tests short (toy models, few toys, `timeout` set).
+Send Combine output to log files; read only their tails.
+
+## Rules
+- Adding a study: write `studies/<name>.py` with `@study`, register it in `tasks.py` (defaults must match the function's: `check_registry` tests this), add a test and a README row.
+- Results use the contract `{status, files, message, metadata}` with metrics flat in `metadata`. Tasks and runners never raise.
+- Public types are ROOT/RooFit objects (TH1, RooRealVar, RooAbsPdf); numpy only inside functions. No wrapper classes for histograms or PDFs.
+- Python only for drivers. Combine is run as a subprocess, one thread per job (`OPENBLAS_NUM_THREADS=1`); never more than 20 cores in total, and keep `jobs` small.
+- Shareable package: no personal paths or usernames in code, docs or tests (use `__file__`, `$USER`, environment variables); no private analyses in examples; tests write to temporary directories.
+- Do not run Combine fits on someone's production models unasked; use the toy builder for tests.
