@@ -271,6 +271,15 @@ class TestStudies(unittest.TestCase):
         s2 = run_task("significance", toy_model("s1"), work("sig2"), {"signal_strength": "10"})
         self.assertGreater(s2["metadata"]["significance_exp"], s["metadata"]["significance_exp"])
 
+    def test_significance_wide_poi_range(self):
+        """A small signal in a wide model POI range: Combine 11.1 returns Z = 0 with --rMax 1000 on this model, so the
+        task sizes the range to the signal (regression test)."""
+        m = toy_model("wide", signal_scale=1., bkg_scale=0.2, control_region=0, poi_max=1000.)
+        s = run_task("significance", m, work("sig_wide"), {"signal_strength": "1"})
+        self.assertEqual(s["status"], "success", s["message"])
+        self.assertGreater(s["metadata"]["significance_exp"], 1.)
+        self.assertLessEqual(s["metadata"]["r_max_used"], 20.)
+
     def test_cl_changes_limit(self):
         a = run_task("limits", toy_model("s1"), work("cl90"), {"cl": "0.90", "data": "blind"})
         b = run_task("limits", toy_model("s1"), work("cl95"), {"cl": "0.95", "data": "blind"})

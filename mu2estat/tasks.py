@@ -128,7 +128,9 @@ TASKS = {t.name: t for t in (
     TaskSpec("significance", "Expected discovery significance (Asimov data with a given signal strength) or observed significance.",
              studies.significance,
              (_p("signal_strength", "signal strength of the Asimov data", default=1.0),
-              _p("data", "asimov or observed", "text", "asimov", choices=("asimov", "observed")), FREEZE, SETP, EXTRA, TIMEOUT),
+              _p("data", "asimov or observed", "text", "asimov", choices=("asimov", "observed")), R_MIN,
+              _p("r_max", "upper bound of the signal strength (default: 20 x signal_strength for Asimov data, retried "
+                 "narrower if Z = 0)"), FREEZE, SETP, EXTRA, TIMEOUT),
              ("significance_exp", "pvalue_exp", "significance_obs", "pvalue_obs")),
     TaskSpec("livetime_scan", "Expected limit versus exposure scale factor, through the frozen 'yieldScale' rate parameter.",
              studies.livetime_scan,

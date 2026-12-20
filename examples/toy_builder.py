@@ -28,7 +28,7 @@ import ROOT
 import mu2ecombine as mc
 
 DEFAULTS = dict(signal_scale=1., bkg_scale=20., livetime_scale=1., window_lo=100., window_hi=110., control_region=1,
-                mc_stats_auto=0, bkg_envelope=0, seed=2026)
+                mc_stats_auto=0, bkg_envelope=0, poi_max=50., seed=2026)
 
 
 def _hist(name, values, expected, lo=90., hi=120., nbins=300):
@@ -53,7 +53,7 @@ def build(outdir, **params):
     bkg = _hist("toy_bkg", 90. + 30. * rng.beta(1., 3., 100000), float(p["bkg_scale"]) * lt)
     bkg_cr = _hist("toy_bkg_cr", 90. + 30. * rng.beta(1., 3., 100000), 5. * float(p["bkg_scale"]) * lt)
 
-    model = mc.Model("toy", poi_range=(0, 50))
+    model = mc.Model("toy", poi_range=(0, float(p["poi_max"])))
     obs = mc.observable("p", float(p["window_lo"]), float(p["window_hi"]), bin_width=0.5, title="p [MeV/c]")
     envelope = bool(int(p["bkg_envelope"]))
     sr = model.channel("sr", obs, data=bkg if envelope else None, blind=(103.5, 106.5) if envelope else None)
