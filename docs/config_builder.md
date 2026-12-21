@@ -25,9 +25,10 @@ Unknown keys are errors that name the key path (`channels[sr].observable.lowedge
 | key | meaning |
 | --- | --- |
 | `name` | model name |
+| `inputs_param`, `allow_unused_inputs` | optional: name of the builder parameter that carries the step's input files (default `hist_files`); `true` to accept input files no sample uses |
 | `hist_dir` | optional directory prepended to relative file names (override `hist_dir`); absolute paths and URLs are used as is |
 | `poi` | `{"range": [lo, hi], "reference": {"value": x, "label": "..."}}`; `reference` (e.g. the BR at r=1) is only recorded in `config_builder.json` |
-| `samples[]` | `name`, `files` (list, summed), `signal` (default false), `enabled` (default true), `scale` (default 1), `title`, `files_mode`, `normalization` |
+| `samples[]` | `name`, `files` (list, summed) or `input` (pattern on the step's input files, see below), `signal` (default false), `enabled` (default true), `scale` (default 1), `title`, `files_mode`, `normalization` |
 | `channels[]` | `name`, `hist` (path inside `Ana/Hist`, e.g. `trk_40/obs`), `observable` `{name, lo, hi, bin_width, title}`, `processes`, `fixed_window`, `title` |
 | `channels[].processes[]` | `sample`, `name` (default: the sample name), `hist` (overrides the channel's), `variations` |
 | `rate_params[]` | `name`, `processes`, `channels` (default `*`), `init`, `range`: a free factor shared by the matching processes of several channels (a control-region constraint) |
@@ -67,8 +68,50 @@ window.
 | `signal_scale` | multiplies the signal samples |
 | `livetime_scale` | multiplies every livetime-normalized sample (not the `ngen` ones, signal included) |
 | `hist_dir`, `mc_stats=0/1` | as in the config |
+| `hist_files` (or the name in `inputs_param`), `inputs_param`, `allow_unused_inputs=0/1` | the step's input files (comma-separated), their parameter name, and the unused-inputs switch; see below |
 
 An unknown sample, channel, uncertainty name or override key is an error.
+
+## Inputs from a workflow step
+
+In a Mu2eBO study an upstream histogram step (one Mu2eEvtAna file per sample) can feed the model declaratively. A sample then
+gives `"input": "<pattern>"` **instead of** `files` (exactly one of the two):
+
+```json
+{"name": "dio", "input": "*dio*", "normalization": {"method": "ngen", "npot": 1.0e18, "rate": 3.0e-3}}
+```
+
+Contract facts: a Mu2eBO FileRef is `{name, uri, kind}` with no producing-step label, and the kit hands the builder only the
+comma-joined paths (`file://` as a local path, `root://` unchanged) in the parameter `input_param` (default `hist_files`). So the
+match is on the **file name**; there is no step-name matching. The rule, applied by `config_builder.resolve_inputs` (used by
+the builder and by the kit `check`):
+
+- A pattern with `*`, `?` or `[` is a glob (`fnmatch`, case sensitive) on the file's basename; a plain string matches as a
+  substring of the basename. A pattern containing `/` is matched against the whole path instead.
+- An input file may match only one sample (two matches: error naming the file and both samples). Make patterns disjoint
+  (`*signal*`, `*dio*`); duplicate paths in the inputs count once.
+- An enabled sample that matches no file is an error naming the sample and its pattern; a disabled sample
+  (`enable.<s>=0`) may match nothing but still claims its files.
+- Input files that no sample claims are an error naming them (`"allow_unused_inputs": true`, or the override, accepts them);
+  inputs given to a config with no `input` samples are an error too. Input-fed samples without any inputs fail the build
+  (validation without inputs passes: it only checks the config).
+- `method: expected` needs exactly one matching file. `hist_dir` is not applied to input files; `files_mode` works as for `files`
+  (several matches are pooled for `ngen` and are separate parts for `livetime`).
+- The parameter name is `hist_files` unless the config or an override sets `inputs_param`. Through the kit, `check`/`submit`
+  set `inputs_param` to the step's `input_param`, so a step needs no extra setting.
+
+`examples/config_builder_inputs.json` is a complete example. Kit step (`kits.toml` / study):
+
+```json
+{"kit": "statkit", "params": {"builder": "mu2estat.config_builder", "config": "cfg_inputs.json", "task": "limits",
+                              "scale.cosmics": "cosmics_scale"},
+ "files_from": ["hist_signal", "hist_dio", "hist_cosmics"]}
+```
+
+By hand: `--build-param hist_files=/h/a.signal.root,/h/a.dio.root,/h/a.cosmics.root`. `describe_config` shows input-fed
+samples as `files: "from input *dio*"` with `n_files: null`, adds an `inputs` entry (`param`, the input-fed samples,
+`allow_unused_inputs`) and the knobs `hist_files` and `allow_unused_inputs`. The kit `check` fails before a job exists if a
+sample finds no input, an input finds no sample, or no inputs were given.
 
 ## Discovering knobs
 

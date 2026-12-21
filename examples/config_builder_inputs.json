@@ -1,0 +1,26 @@
+{
+  "schema": "mu2estat.config_builder/1",
+  "name": "example_from_inputs",
+  "description": "Samples take their files from the input files of a workflow step (e.g. the histogram step of a Mu2eBO study): 'input' is a pattern on the file name. ALL NUMBERS ARE PLACEHOLDERS: replace them with your analysis' values.",
+  "poi": {"range": [0, 1000]},
+  "samples": [
+    {"name": "signal", "title": "Signal", "signal": true,
+     "input": "*signal*",
+     "normalization": {"method": "ngen", "npot": 1.0e18, "rate": 1.0e-14}},
+    {"name": "dio", "title": "DIO",
+     "input": "*dio*",
+     "normalization": {"method": "ngen", "npot": 1.0e18, "rate": 3.0e-3}},
+    {"name": "cosmics", "title": "Cosmic rays",
+     "input": "*cosmics*",
+     "normalization": {"method": "livetime", "exposure": 1.0e6}}
+  ],
+  "channels": [
+    {"name": "sr", "hist": "trk_40/obs",
+     "observable": {"name": "p_sr", "lo": 100.0, "hi": 106.0, "bin_width": 0.5, "title": "p [MeV/c]"},
+     "processes": [{"sample": "signal"}, {"sample": "dio"}, {"sample": "cosmics"}]}
+  ],
+  "uncertainties": {
+    "lnN": [{"name": "cosmics_norm", "kappa": 1.3, "processes": ["cosmics"]}],
+    "mc_stats": false
+  }
+}

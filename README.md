@@ -121,8 +121,8 @@ Transports: stdio (default) and streamable HTTP (`--transport http --host 127.0.
 |---|---|
 | `environment()` | Combine path, versions, backend, work root |
 | `list_tasks()` / `describe_task(name)` | the registry: descriptions, metrics, full parameter schema |
-| `build_model(builder, params, out_dir)` | run a builder file; result has `model_dir` in `metadata` |
-| `run_task(task, model or card, params, out_dir, builder=None, build_params=None)` | run a task; result contract |
+| `build_model(builder, params, out_dir)` | run a builder (a `.py` file or an importable module name such as `mu2estat.config_builder`; `params` may hold the dotted override keys, `{"config": "cfg.json", "scale.cosmics": 1.2}`); result has `model_dir` in `metadata` |
+| `run_task(task, model or card, params, out_dir, builder=None, build_params=None)` | run a task; `builder` as above, `build_params` as the `params` above; result contract |
 | `describe_model(model_dir)` | compact summary from `model.json` (or the datacard): POIs, channels, processes with yields, nuisances |
 | `describe_config(config)` | for a `config_builder` JSON file: samples, channels, uncertainties and the valid override **knobs** (key, type, current value); no ROOT |
 | `validate_config(config, overrides)` | schema + flat overrides check before any run: `{ok, problems, message}`, problems name the key paths; no ROOT |
@@ -170,6 +170,9 @@ called, and a second start flag would only be one more thing to forget.)
 - **check**: Combine environment, task known, builder file (or module) exists, parameters valid, input files visible; for
   `builder: mu2estat.config_builder` the config and every override key (also the dotted `scale.<sample>`, `lnN.<name>`, ...,
   which are routed to the builder) are validated first, so a bad key fails here with its key path, before a job exists.
+  A config whose samples have `"input": <pattern>` takes its files from the step's `files`/`inputs`: `check` verifies that every
+  such sample finds at least one input file and every input file a sample (docs/config_builder.md, "Inputs from a workflow
+  step"); the kit sets the builder's `inputs_param` to `input_param`.
   **describe**: parameter and metric names; `describe(params={"builder": "mu2estat.config_builder", "config": "cfg.json"})`
   also returns `builder_knobs` (the config's flat override keys with type and current value). **cancel**: kills the job's process group.
 - **State** is on disk under `$MU2ESTAT_KIT_STATE_DIR` (default `$MU2ESTAT_WORK_ROOT/kit`): `jobs/<handle>/job.json`, `job.log`,

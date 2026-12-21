@@ -1,5 +1,12 @@
 # History
 
+- **2026-12-21**: config-builder samples can take their files from a workflow step: `"input": "<pattern>"` instead of
+  `files`, matched on the file basename (`config_builder.resolve_inputs`, shared by the builder and the kit `check`); the
+  input files arrive in the kit's `input_param` (default `hist_files`; config/override key `inputs_param`), unmatched samples,
+  ambiguous files and unused inputs are errors (`allow_unused_inputs` relaxes the last). `describe_config` shows
+  `from input <pattern>`. MCP `build_model` / `run_task` accept a dotted module name as builder (as the CLI and the kit),
+  with the dotted override keys in their params. Configs with `files` are unchanged.
+
 - **2026-12-21**: knob discovery and config validation: `config_builder.describe_config` / `validate_report`, CLI
   `describe-config` / `validate-config`, MCP tools `describe_config` / `validate_config`; the kit `check` validates
   `mu2estat.config_builder` requests (config and override keys) before submit, `describe(params)` returns `builder_knobs`, and
