@@ -18,18 +18,20 @@ import math
 import os
 import re
 import sys
+from urllib.parse import unquote, urlparse
 
 SCHEMA = "mu2estat.config_builder/1"
 
 # flat override families: prefix -> what the suffix names
 SAMPLE_OVERRIDES = ("scale", "exposure", "npot", "rate", "expected", "enable")
-GLOBAL_OVERRIDES = ("config", "hist_dir", "signal_scale", "livetime_scale", "mc_stats")
+GLOBAL_OVERRIDES = ("config", "hist_dir", "signal_scale", "livetime_scale", "mc_stats", "inputs_param", "allow_unused_inputs")
+DEFAULT_INPUTS_PARAM = "hist_files"
 WINDOW_OVERRIDES = ("window_lo", "window_hi", "bin_width")      # optionally with a channel suffix: window_lo.sr
 
 # DEFAULTS tell the Mu2eStat CLI how to coerce the string parameters of the fixed names; the dotted overrides
 # (scale.<sample>, ...) are coerced here.
 DEFAULTS = dict(config="", hist_dir="", signal_scale=1., livetime_scale=1., window_lo=None, window_hi=None,
-                bin_width=None, mc_stats=None)
+                bin_width=None, mc_stats=None, inputs_param="", allow_unused_inputs=None)
 
 _NAME = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -109,13 +111,18 @@ def validate_config(cfg):
     valid); each names the key path. Reads no files."""
     c = _Checker()
     if not c.keys(cfg, "", required=("schema", "name", "channels", "samples"),
-                  optional=("hist_dir", "poi", "uncertainties", "rate_params", "description")):
+                  optional=("hist_dir", "poi", "uncertainties", "rate_params", "description", "inputs_param",
+                            "allow_unused_inputs")):
         return c.problems
     if cfg["schema"] != SCHEMA:
         c.error("schema", f"unsupported schema {cfg['schema']!r}, expected {SCHEMA!r}")
     c.string(cfg["name"], "name", name=True)
     if "hist_dir" in cfg and not isinstance(cfg["hist_dir"], str):
         c.error("hist_dir", "expected a string")
+    if "inputs_param" in cfg:
+        c.string(cfg["inputs_param"], "inputs_param", name=True)
+    if "allow_unused_inputs" in cfg:
+        c.boolean(cfg["allow_unused_inputs"], "allow_unused_inputs")
     if "description" in cfg and not isinstance(cfg["description"], str):
         c.error("description", "expected a string")
     if "poi" in cfg:
@@ -139,16 +146,21 @@ def validate_config(cfg):
     else:
         for i, s in enumerate(cfg["samples"]):
             path = f"samples[{s['name'] if isinstance(s, dict) and isinstance(s.get('name'), str) else i}]"
-            if not c.keys(s, path, required=("name", "files", "normalization"),
-                          optional=("signal", "enabled", "scale", "title", "files_mode")):
+            if not c.keys(s, path, required=("name", "normalization"),
+                          optional=("files", "input", "signal", "enabled", "scale", "title", "files_mode")):
+                continue
+            if ("files" in s) == ("input" in s):
+                c.error(path, "give exactly one of 'files' (file names) and 'input' (a pattern for the step's input files)")
                 continue
             if not c.string(s["name"], f"{path}.name", name=True):
                 continue
             if s["name"] in samples:
                 c.error(path, "duplicate sample name")
             samples[s["name"]] = s
-            if not c.strings(s["files"], f"{path}.files"):
-                pass
+            if "files" in s:
+                c.strings(s["files"], f"{path}.files")
+            else:
+                c.string(s["input"], f"{path}.input")
             for k in ("signal", "enabled"):
                 if k in s:
                     c.boolean(s[k], f"{path}.{k}")
@@ -175,7 +187,7 @@ def validate_config(cfg):
                     c.error(f"{path}.normalization.{k}", f"required by method '{m}'")
                 else:
                     c.number(n[k], f"{path}.normalization.{k}", positive=True)
-            if m == "expected" and isinstance(_as_list(s["files"]), list) and len(_as_list(s["files"])) != 1:
+            if m == "expected" and "files" in s and isinstance(_as_list(s["files"]), list) and len(_as_list(s["files"])) != 1:
                 c.error(f"{path}.files", "method 'expected' needs exactly one file")
 
     channels = {}
@@ -391,6 +403,98 @@ def _number(v, key, positive=False, nonneg=False):
     return x
 
 
+def inputs_param_name(cfg, overrides=None):
+    """Name of the builder parameter that carries the step's input files: override `inputs_param`, else the config's
+    `inputs_param`, else 'hist_files' (the default of the Mu2eBO kit's `input_param`)."""
+    name = (overrides or {}).get("inputs_param") or cfg.get("inputs_param") or DEFAULT_INPUTS_PARAM
+    if not isinstance(name, str) or not _NAME.match(name):
+        raise ConfigError(f"inputs_param {name!r}: use letters, digits and underscores")
+    return name
+
+
+def split_input_files(value):
+    """The input files given as a list or a comma-separated string -> list of local paths / URLs (file:// -> path),
+    duplicates dropped, order kept."""
+    items = value if isinstance(value, (list, tuple)) else str(value).split(",")
+    out = []
+    for x in items:
+        x = str(x).strip()
+        if x.startswith("file://"):
+            x = unquote(urlparse(x).path)
+        if x and x not in out:
+            out.append(x)
+    return out
+
+
+def _input_matches(pattern, path):
+    """True if `path` is selected by a sample's `input` pattern: a pattern with * ? [ is a glob (fnmatch, case sensitive)
+    on the file's basename (on the whole path if the pattern contains '/'); a plain string matches as a substring of that."""
+    target = path if "/" in pattern else os.path.basename(path)
+    if any(ch in pattern for ch in "*?["):
+        return fnmatch.fnmatchcase(target, pattern)
+    return pattern in target
+
+
+def resolve_inputs(cfg, inputs, enabled=None, allow_unused=None):
+    """Assign the step's input files to the config's input-fed samples (`"input": pattern`): {sample: [file, ...]}.
+    The one resolver of the builder and of the kit's `check`. `enabled` maps sample name -> bool (default: the config's
+    `enabled`); a disabled sample may match nothing but still claims its files. Raises ConfigError, naming the sample, for
+    an enabled sample that matches no input, an input claimed by two samples, a `method: expected` sample that does not get
+    exactly one file, inputs given but no sample takes them, and inputs no sample claims (unless `allow_unused`, default
+    the config's `allow_unused_inputs`, is true), or input-fed samples without any inputs."""
+    inputs = split_input_files(inputs or [])
+    allow = cfg.get("allow_unused_inputs", False) if allow_unused is None else allow_unused
+    fed = [s for s in cfg["samples"] if "input" in s]
+    on = lambda s: (enabled or {}).get(s["name"], s.get("enabled", True))        # noqa: E731
+    if not fed:
+        if inputs and not allow:
+            raise ConfigError(f"{len(inputs)} input file(s) were given but no sample has an 'input' pattern, so nothing uses "
+                              f"them: {inputs[:3]}{' ...' if len(inputs) > 3 else ''}; give a sample an 'input', or set "
+                              "allow_unused_inputs")
+        return {}
+    if not inputs:
+        names = [s["name"] for s in fed if on(s)]
+        if names:
+            raise ConfigError(f"sample(s) {', '.join(names)} take their files from the step inputs ('input'), but no input "
+                              "files were given (builder parameter hist_files / the kit's input_param)")
+        return {s["name"]: [] for s in fed}
+    out, claims = {}, {f: [] for f in inputs}
+    for s in fed:
+        out[s["name"]] = [f for f in inputs if _input_matches(s["input"], f)]
+        for f in out[s["name"]]:
+            claims[f].append(s["name"])
+    for f, owners in claims.items():
+        if len(owners) > 1:
+            pats = ", ".join(f"{n}: {next(s['input'] for s in fed if s['name'] == n)!r}" for n in owners)
+            raise ConfigError(f"input file {f} matches several samples ({pats}); make the 'input' patterns disjoint")
+    for s in fed:
+        n = s["name"]
+        if on(s) and not out[n]:
+            raise ConfigError(f"sample '{n}': no input file matches its input pattern {s['input']!r} "
+                              f"(inputs: {[os.path.basename(f) for f in inputs[:6]]}{' ...' if len(inputs) > 6 else ''})")
+        if on(s) and s["normalization"]["method"] == "expected" and len(out[n]) != 1:
+            raise ConfigError(f"sample '{n}': normalization 'expected' needs exactly one input file, "
+                              f"pattern {s['input']!r} matched {len(out[n])}")
+    unused = [f for f, owners in claims.items() if not owners]
+    if unused and not allow:
+        raise ConfigError(f"{len(unused)} input file(s) match no sample's 'input' pattern and would be ignored: "
+                          f"{unused[:3]}{' ...' if len(unused) > 3 else ''}; fix the patterns or set allow_unused_inputs")
+    return out
+
+
+def check_inputs(config, inputs, overrides=None):
+    """Like resolve_inputs for a config (path or dict) and the flat overrides (`enable.<sample>`, `allow_unused_inputs`,
+    `inputs_param` are used); never raises: {ok, problems, message, samples: {sample: [files]}}."""
+    try:
+        cfg = load_config(config)
+        ov = parse_overrides(cfg, overrides)
+        enabled = {s["name"]: ov["enable"].get(s["name"], s.get("enabled", True)) for s in cfg["samples"]}
+        res = resolve_inputs(cfg, inputs, enabled, ov["allow_unused_inputs"])
+    except ConfigError as e:
+        return dict(ok=False, problems=[str(e)], message=str(e), samples={})
+    return dict(ok=True, problems=[], message="", samples=res)
+
+
 def parse_overrides(cfg, overrides):
     """Check the flat overrides against the config and return them normalized:
     {'scale': {sample: x}, 'exposure': {...}, 'npot': {...}, 'rate': {...}, 'expected': {...}, 'enable': {sample: bool},
@@ -401,9 +505,13 @@ def parse_overrides(cfg, overrides):
     lnN = {x["name"] for x in cfg.get("uncertainties", {}).get("lnN", [])}
     out = {k: {} for k in SAMPLE_OVERRIDES}
     out.update(lnN={}, window={"lo": {}, "hi": {}, "bin_width": {}}, signal_scale=1., livetime_scale=1.,
-               hist_dir=None, mc_stats=None)
+               hist_dir=None, mc_stats=None, inputs=[], inputs_param=inputs_param_name(cfg, overrides),
+               allow_unused_inputs=None)
     for key, value in (overrides or {}).items():
         if value is None or key == "config":
+            continue
+        if key == out["inputs_param"]:
+            out["inputs"] = split_input_files(value)
             continue
         head, _, tail = key.partition(".")
         if head in SAMPLE_OVERRIDES:
@@ -437,9 +545,13 @@ def parse_overrides(cfg, overrides):
             out["hist_dir"] = str(value)
         elif not tail and key == "mc_stats":
             out["mc_stats"] = _boolean(value, key)
+        elif not tail and key == "allow_unused_inputs":
+            out["allow_unused_inputs"] = _boolean(value, key)
+        elif not tail and key == "inputs_param":
+            pass                                              # read by inputs_param_name()
         else:
             known = [f"{p}.<sample>" for p in SAMPLE_OVERRIDES] + ["lnN.<name>"] \
-                + [f"{w}[.<channel>]" for w in WINDOW_OVERRIDES] + list(GLOBAL_OVERRIDES)
+                + [f"{w}[.<channel>]" for w in WINDOW_OVERRIDES] + list(GLOBAL_OVERRIDES) + [out["inputs_param"]]
             raise ConfigError(f"unknown override {key!r}; available: {', '.join(known)}")
     return out
 
@@ -503,11 +615,16 @@ def describe_config(config):
         n, norm = s["name"], s["normalization"]
         method = norm["method"]
         enabled = s.get("enabled", True)
-        files = s["files"] if isinstance(s["files"], list) else [s["files"]]
+        if "input" in s:
+            files, n_files, src = None, None, f"from input {s['input']}"
+        else:
+            files = s["files"] if isinstance(s["files"], list) else [s["files"]]
+            n_files, src = len(files), None
         nums = {k: v for k, v in norm.items() if k != "method"}
         samples.append(dict(name=n, signal=bool(s.get("signal", False)), enabled=enabled, normalization=method, numbers=nums,
                             files_mode=s.get("files_mode", "parts" if method == "livetime" else "pooled"),
-                            n_files=len(files), scale=s.get("scale", 1.)))
+                            n_files=n_files, scale=s.get("scale", 1.),
+                            **(dict(files=src, input=s["input"]) if src else dict(files=files))))
         knobs.append(_knob(f"scale.{n}", "float", s.get("scale", 1.), "multiplies this sample's weight (>= 0)", f"sample {n}"))
         knobs.append(_knob(f"enable.{n}", "bool", enabled, "switch the sample (and its lnN/rate-param entries) on or off",
                            f"sample {n}"))
@@ -556,12 +673,19 @@ def describe_config(config):
     knobs.append(_knob("mc_stats", "bool", mcs if isinstance(mcs, bool) else (mcs.get("enabled", True) if isinstance(mcs, dict) else None),
                        "MC statistical uncertainty on or off (null: the Model default)", "model"))
     knobs.append(_knob("hist_dir", "str", cfg.get("hist_dir", ""), "directory prepended to relative file names", "all samples"))
+    fed = [s["name"] for s in samples if "input" in s]
+    inputs = dict(param=inputs_param_name(cfg), samples=fed, allow_unused_inputs=bool(cfg.get("allow_unused_inputs", False)))
+    if fed:
+        knobs.append(_knob(inputs["param"], "str", None, "the step's input files (comma-separated); required by the build, "
+                           "matched to the samples by their 'input' pattern", "samples " + ", ".join(fed)))
+        knobs.append(_knob("allow_unused_inputs", "bool", inputs["allow_unused_inputs"],
+                           "do not fail when an input file matches no sample", "samples " + ", ".join(fed)))
     uncertainties = dict(lnN=lnN, shape_shift=[dict(name=x["name"], shift=x.get("shift"), processes=_sel(x["processes"]))
                                                for x in unc.get("shape_shift", [])],
                          unconstrained=list(unc.get("unconstrained", [])), mc_stats=mcs,
                          rate_params=[dict(name=x["name"], init=x.get("init"), range=x.get("range")) for x in cfg.get("rate_params", [])])
     return dict(schema=SCHEMA, name=cfg["name"], problems=[], samples=samples, channels=channels, uncertainties=uncertainties,
-                knobs=knobs)
+                inputs=inputs, knobs=knobs)
 
 
 def validate_report(config, overrides=None):
@@ -627,13 +751,16 @@ def make_model(config, **overrides):
     hist_dir = os.path.expandvars(os.path.expanduser(hist_dir)) if hist_dir else ""
 
     # samples: enabled ones, with their file objects, per-part weights and total scale factor
-    enabled, parts = {}, {}
+    enabled, parts = {s["name"]: ov["enable"].get(s["name"], s.get("enabled", True)) for s in cfg["samples"]}, {}
+    from_input = resolve_inputs(cfg, ov["inputs"], enabled, ov["allow_unused_inputs"])
     for s in cfg["samples"]:
         name = s["name"]
-        enabled[name] = ov["enable"].get(name, s.get("enabled", True))
         if not enabled[name]:
             continue
-        paths = [_resolve(os.path.expandvars(p), hist_dir) for p in _as_list(s["files"])]
+        if "input" in s:
+            paths = from_input[name]
+        else:
+            paths = [_resolve(os.path.expandvars(p), hist_dir) for p in _as_list(s["files"])]
         files = [mc.Mu2eEvtAnaFile(p) for p in paths]
         weights = _norm_weights(mc, name, s, ov, files)
         factor = ov["scale"].get(name, s.get("scale", 1.))
