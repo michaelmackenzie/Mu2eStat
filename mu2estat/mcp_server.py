@@ -27,6 +27,9 @@ Mu2eStat: statistical analysis with Combine for Mu2e. Chain: histograms (ROOT fi
 server) -> a model builder -> tasks that run Combine on the model.
 - A model builder is a Python file with build(outdir, **params) -> model directory; it uses mu2ecombine to write
   datacards, shapes and model.json. Use build_model(builder, params, out_dir), then describe_model(model_dir).
+  Without builder code, the generic builder mu2estat.config_builder builds from a JSON config; describe_config(config) lists
+  its samples and the override knobs (scale.<sample>, lnN.<name>, ...) and validate_config(config, overrides) checks a
+  config and overrides before any run (no ROOT needed).
 - Tasks (list_tasks, describe_task) take a model (a model directory with combined.txt, a datacard or a workspace) or a
   builder to build it first. run_task returns {status, files, message, metadata}; metrics are flat in metadata.
 - Conventions: limits are on the signal strength r unless the builder defines other POIs; default CL is 0.90
@@ -267,12 +270,27 @@ def describe_model(model_dir):
     return result("error", f"no model.json or datacard found under {p}")
 
 
+def describe_config(config):
+    """Describe a config_builder JSON file (path): its samples, channels, uncertainties and `knobs`, the flat override keys
+    (scale.<sample>, exposure.<sample>, lnN.<name>, window_lo.<channel>, ...) valid for this config with type and current
+    value. Reads no ROOT file. `problems` lists schema errors (then no knobs)."""
+    from . import config_builder
+    return json.loads(json.dumps(config_builder.describe_config(os.path.abspath(os.path.expanduser(config))), default=str))
+
+
+def validate_config(config, overrides=None):
+    """Validate a config_builder JSON file (path) and flat overrides (e.g. {"scale.cosmics": 1.2}) without building anything
+    or reading ROOT files: {ok, problems, message}; problems name the offending key paths."""
+    from . import config_builder
+    return config_builder.validate_report(os.path.abspath(os.path.expanduser(config)), overrides or {})
+
+
 def make_server():
     from fastmcp import FastMCP
     from typing import Any
     from . import kit
     mcp = FastMCP("mu2estat", instructions=INSTRUCTIONS, version=__version__)
-    for fn in (environment, list_tasks, describe_task, build_model, run_task, describe_model):
+    for fn in (environment, list_tasks, describe_task, build_model, run_task, describe_model, describe_config, validate_config):
         mcp.tool(fn)
 
     # Mu2eBO contract tools (always on; see kit.py). Explicit annotations: the contract replies are JSON objects.
@@ -300,9 +318,10 @@ def make_server():
         return kit.check(name, params, files, inputs)
 
     @mcp.tool(name="describe")
-    def describe() -> dict[str, Any]:
-        """Mu2eBO contract: {params, metrics, accepts_lists}."""
-        return kit.describe()
+    def describe(params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Mu2eBO contract: {params, metrics, accepts_lists}. Optional params (a step's build params, e.g. builder
+        mu2estat.config_builder + config=<json>) adds `builder_knobs`: the flat override keys of that config."""
+        return kit.describe(params)
 
     @mcp.tool(name="cancel")
     def cancel(handle: str) -> dict[str, Any]:
@@ -312,6 +331,7 @@ def make_server():
 
 
 TOOL_NAMES = ("environment", "list_tasks", "describe_task", "build_model", "run_task", "describe_model",
+              "describe_config", "validate_config",
               "submit", "status", "results", "check", "describe", "cancel")
 
 
