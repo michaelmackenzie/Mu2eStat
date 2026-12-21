@@ -162,6 +162,50 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(cb.parse_overrides(v1, {"npot_scale": "2"})["npot_scale"], 2.)
 
 
+class Run1AExampleTests(unittest.TestCase):
+    """The configs written by examples/run1a/export_config.py are valid, explicit and free of absolute paths."""
+    DIR = os.path.join(ROOT_DIR, "examples", "run1a")
+
+    def files(self):
+        return sorted(f for f in os.listdir(self.DIR) if f.endswith(".json"))
+
+    def test_examples_validate_and_describe(self):
+        self.assertEqual(self.files(), ["mumem_75.json", "mumep_40.json", "mumep_40_rmcfree.json"])
+        for f in self.files():
+            path = os.path.join(self.DIR, f)
+            with open(path) as fh:
+                cfg = json.load(fh)
+            self.assertEqual(cb.validate_config(cfg), [], f)
+            self.assertEqual(cfg["schema"], cb.SCHEMA)
+            self.assertEqual(cfg["name"] + ".json", f)
+            self.assertTrue(cfg["workspace"])
+            self.assertEqual(cfg["hist_dir"], "$CONVANA_HIST_PATH")
+            for s in cfg["samples"]:
+                self.assertFalse(any(os.path.isabs(x) for x in s["files"]), s)
+                n = s["normalization"]
+                self.assertTrue("ngen" in n or "generated_livetime" in n, s["name"])      # every count is explicit
+                self.assertIn("events", n)
+            d = cb.describe_config(path)
+            self.assertEqual(d["problems"], [])
+            keys = {k["key"] for k in d["knobs"]}
+            self.assertTrue({"ngen.signal", "generated_livetime.cosmic", "npot_scale", "poi_hi"} <= keys, f)
+            self.assertIsNotNone(d["channels"][0]["blind"])
+            self.assertTrue(cb.validate_report(path, {"npot_scale": "2", "ngen.signal": "1e7"})["ok"])
+
+    def test_rmcfree_flavour(self):
+        def load(name):
+            with open(os.path.join(self.DIR, name)) as f:
+                return json.load(f)
+        free, fixed = load("mumep_40_rmcfree.json"), load("mumep_40.json")
+        self.assertEqual([r["name"] for r in free["rate_params"]], ["rmcNorm"])
+        self.assertEqual(fixed["rate_params"], [])
+        names = lambda c: [x["name"] for x in c["uncertainties"]["lnN"]]                  # noqa: E731
+        self.assertIn("rmcN", names(fixed))
+        self.assertNotIn("rmcN", names(free))
+        lumi = next(x for x in free["uncertainties"]["lnN"] if x["name"] == "lumi")
+        self.assertIn("!rmc*", lumi["processes"])
+
+
 @needs_root
 class BuildTests(unittest.TestCase):
     @classmethod
