@@ -41,7 +41,7 @@ Histograms are ROOT `TH1`s, from any file or built in memory; a list of TH1s is 
 ```python
 f = mc.Mu2eEvtAnaFile("ConvAna.cnv_ana.dio00b1s5r0101.m1.root")
 h = f.hist("trk_20/obs")                       # Ana/Hist/trk_20/obs, as a TH1D
-up, down = f.variation("Scale", set=20)        # Ana/Hist/sys_20/obs_1, obs_2 (names from inc/Systematics.hh)
+up, down = f.variation("Scale", set=20)        # Ana/Hist/sys_20/obs_1, obs_2 (names from inc/Systematics.hh, found via $MU2EEVTANA_DIR or $MU2E_SYSTEMATICS_HEADER, else a sibling Mu2eEvtAna clone)
 
 dio = mc.Sample(f, weight=npot * rate / n_generated, expected_events=9368976)
 h = dio.hist("trk_20/obs")                     # weighted, and scaled by expected / seen events (Norm tree)
