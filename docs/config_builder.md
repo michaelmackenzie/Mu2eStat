@@ -70,6 +70,38 @@ window.
 
 An unknown sample, channel, uncertainty name or override key is an error.
 
+## Discovering knobs
+
+`python -m mu2estat describe-config cfg.json [--json out.json]` (MCP tool `describe_config`, Python
+`config_builder.describe_config(cfg)`) lists, for that config only, the samples, channels, uncertainties and every valid
+override key; knobs that make no sense are left out (no `exposure.dio` for an `ngen` sample, `livetime_scale` only if a sample
+is livetime-normalized, `signal_scale` only if there is a signal, global `window_*` only if a channel is not `fixed_window`).
+Each knob has `key`, `type` (`float`, `bool`, `str`), `value` (what the config has now; `null` if the config has none, e.g. the
+global window keys, which take the value per channel, or an asymmetric lnN, whose `up`/`down` are in `current`), `meaning`
+and `touches`. For `examples/config_builder_example.json` (abridged):
+
+```text
+scale.signal         float 1.0      sample signal           npot.signal      float 1e+18  sample signal
+enable.signal        bool  True     sample signal           rate.signal      float 1e-14  sample signal
+scale.cosmics        float 1.0      sample cosmics          exposure.cosmics float 1e6    sample cosmics (seconds)
+enable.rpc           bool  False    sample rpc              npot.rpc, rate.rpc, scale.dio, npot.dio, rate.dio, ...
+window_lo.sr         float 100.0    channel sr              window_lo.cr     float 80.0   channel cr
+window_lo            float None     channels sr             (also window_hi, bin_width; not applied to the fixed_window cr)
+signal_scale         float 1.0      samples signal          livetime_scale   float 1.0    samples cosmics
+lnN.cosmics_norm     float 1.3      lnN cosmics_norm        lnN.rpc_norm 1.5, lnN.signal_eff 1.05, mc_stats (bool), hist_dir (str)
+```
+
+```json
+{"key": "exposure.cosmics", "type": "float", "value": 1000000.0, "meaning": "exposure in seconds the sample is normalized to (> 0)",
+ "touches": "sample cosmics", "unit": "s"}
+```
+
+`python -m mu2estat validate-config cfg.json scale.cosmics=1.2 ...` (MCP `validate_config(config, overrides)`) checks the config
+and the overrides without ROOT or building anything: exit status 1 and one `PROBLEM:` line per problem naming the key path
+(`--json PATH` writes `{ok, problems, message}`). Through the Mu2eBO kit, `check` runs the same validation for
+`builder: mu2estat.config_builder` steps and `describe(params)` returns the knobs as `builder_knobs`, so a study can map its
+numeric knobs to these keys (`params: {"scale.cosmics": "cosmics_scale"}`).
+
 ## Limits of the schema
 
 Channels are 1D (one histogram path each). One process can feed several channels, but each process is one histogram per

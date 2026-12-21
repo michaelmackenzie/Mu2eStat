@@ -1,5 +1,10 @@
 # History
 
+- **2026-12-21**: knob discovery and config validation: `config_builder.describe_config` / `validate_report`, CLI
+  `describe-config` / `validate-config`, MCP tools `describe_config` / `validate_config`; the kit `check` validates
+  `mu2estat.config_builder` requests (config and override keys) before submit, `describe(params)` returns `builder_knobs`, and
+  the kit accepts a dotted module name as builder (it was turned into a file path before). Other builders unchanged.
+
 - **2026-12-21**: `mu2estat.config_builder`: generic JSON-config model builder with flat study overrides and a
   `--validate` entry point (`docs/config_builder.md`, `examples/config_builder_example.json`, `tests/test_config_builder.py`).
   No change to existing behavior.

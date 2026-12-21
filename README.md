@@ -42,7 +42,9 @@ The toy builder and the tasks do not need it. How samples are normalized from th
 A *model builder* is a Python file with `build(outdir, **params) -> model directory` that writes a model with `mu2ecombine`.
 `examples/toy_builder.py` is a generic one (toy signal and background histograms generated in the script).
 For Mu2eEvtAna histograms, `--builder mu2estat.config_builder` builds the model from a JSON config with no
-builder code: [docs/config_builder.md](docs/config_builder.md).
+builder code: [docs/config_builder.md](docs/config_builder.md). `python -m mu2estat describe-config cfg.json` lists
+the override knobs of a config and `python -m mu2estat validate-config cfg.json k=v ...` checks it (exit 1 on problems;
+`--json PATH` for either; no ROOT needed).
 
 ```bash
 python -m mu2estat list                                           # the tasks
@@ -122,6 +124,8 @@ Transports: stdio (default) and streamable HTTP (`--transport http --host 127.0.
 | `build_model(builder, params, out_dir)` | run a builder file; result has `model_dir` in `metadata` |
 | `run_task(task, model or card, params, out_dir, builder=None, build_params=None)` | run a task; result contract |
 | `describe_model(model_dir)` | compact summary from `model.json` (or the datacard): POIs, channels, processes with yields, nuisances |
+| `describe_config(config)` | for a `config_builder` JSON file: samples, channels, uncertainties and the valid override **knobs** (key, type, current value); no ROOT |
+| `validate_config(config, overrides)` | schema + flat overrides check before any run: `{ok, problems, message}`, problems name the key paths; no ROOT |
 
 Builds and tasks run as subprocesses of the command line (`python -m mu2estat build|run ... --json`) with a `timeout`
 parameter in seconds (default 1800 for tasks, 600 for builds); a ROOT crash or timeout comes back as `status: error`
@@ -163,8 +167,11 @@ called, and a second start flag would only be one more thing to forget.)
 - **status(handle)**: `{state: working|completed|failed|cancelled, message, poll_ms, progress: null}`.
 - **results(handle)**: `{metrics, files, metadata}`; `metrics` are the task's declared metrics (`list_tasks`) that the run
   produced as finite numbers (e.g. `limit_exp_0`), `files` are FileRefs (`file://` uris), `metadata` the task result's other fields.
-- **check**: Combine environment, task known, builder file exists, parameters valid, input files visible. **describe**:
-  parameter and metric names. **cancel**: kills the job's process group.
+- **check**: Combine environment, task known, builder file (or module) exists, parameters valid, input files visible; for
+  `builder: mu2estat.config_builder` the config and every override key (also the dotted `scale.<sample>`, `lnN.<name>`, ...,
+  which are routed to the builder) are validated first, so a bad key fails here with its key path, before a job exists.
+  **describe**: parameter and metric names; `describe(params={"builder": "mu2estat.config_builder", "config": "cfg.json"})`
+  also returns `builder_knobs` (the config's flat override keys with type and current value). **cancel**: kills the job's process group.
 - **State** is on disk under `$MU2ESTAT_KIT_STATE_DIR` (default `$MU2ESTAT_WORK_ROOT/kit`): `jobs/<handle>/job.json`, `job.log`,
   `out/`. Status, results and cancel work after a server restart (a job still queued for cores is relaunched).
 
