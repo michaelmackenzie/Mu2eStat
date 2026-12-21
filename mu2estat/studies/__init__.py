@@ -3,6 +3,7 @@
 
 from .bias_test import bias_test
 from .envelope_scan import envelope_scan
+from .fit_diagnostics import fit_diagnostics
 from .fit_range_scan import fit_range_scan
 from .limits import limits
 from .livetime_scan import livetime_scan
@@ -10,4 +11,4 @@ from .nuisance_comparison import nuisance_comparison
 from .significance import significance
 
 __all__ = ["limits", "significance", "livetime_scan", "fit_range_scan", "bias_test", "envelope_scan",
-           "nuisance_comparison"]
+           "nuisance_comparison", "fit_diagnostics"]

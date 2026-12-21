@@ -21,17 +21,18 @@ import sys
 from urllib.parse import unquote, urlparse
 
 SCHEMA = "mu2estat.config_builder/1"
+SCALE_PARAMETER = "yieldScale"      # the rate parameter the livetime_scan task scans (same as studies._common.SCALE_PARAMETER)
 
 # flat override families: prefix -> what the suffix names
 SAMPLE_OVERRIDES = ("scale", "exposure", "npot", "rate", "expected", "enable")
-GLOBAL_OVERRIDES = ("config", "hist_dir", "signal_scale", "livetime_scale", "mc_stats", "inputs_param", "allow_unused_inputs")
+GLOBAL_OVERRIDES = ("config", "hist_dir", "signal_scale", "livetime_scale", "mc_stats", "plots", "inputs_param", "allow_unused_inputs")
 DEFAULT_INPUTS_PARAM = "hist_files"
 WINDOW_OVERRIDES = ("window_lo", "window_hi", "bin_width")      # optionally with a channel suffix: window_lo.sr
 
 # DEFAULTS tell the Mu2eStat CLI how to coerce the string parameters of the fixed names; the dotted overrides
 # (scale.<sample>, ...) are coerced here.
 DEFAULTS = dict(config="", hist_dir="", signal_scale=1., livetime_scale=1., window_lo=None, window_hi=None,
-                bin_width=None, mc_stats=None, inputs_param="", allow_unused_inputs=None)
+                bin_width=None, mc_stats=None, plots=None, inputs_param="", allow_unused_inputs=None)
 
 _NAME = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -499,13 +500,13 @@ def parse_overrides(cfg, overrides):
     """Check the flat overrides against the config and return them normalized:
     {'scale': {sample: x}, 'exposure': {...}, 'npot': {...}, 'rate': {...}, 'expected': {...}, 'enable': {sample: bool},
      'lnN': {name: kappa}, 'window': {'lo'|'hi'|'bin_width': {None or channel: x}}, 'signal_scale', 'livetime_scale',
-     'hist_dir', 'mc_stats'}. Unknown keys, samples or names raise ConfigError. `config` is accepted and ignored."""
+     'hist_dir', 'mc_stats', 'plots'}. Unknown keys, samples or names raise ConfigError. `config` is accepted and ignored."""
     samples = {s["name"]: s for s in cfg["samples"]}
     channels = {ch["name"] for ch in cfg["channels"]}
     lnN = {x["name"] for x in cfg.get("uncertainties", {}).get("lnN", [])}
     out = {k: {} for k in SAMPLE_OVERRIDES}
     out.update(lnN={}, window={"lo": {}, "hi": {}, "bin_width": {}}, signal_scale=1., livetime_scale=1.,
-               hist_dir=None, mc_stats=None, inputs=[], inputs_param=inputs_param_name(cfg, overrides),
+               hist_dir=None, mc_stats=None, plots=None, inputs=[], inputs_param=inputs_param_name(cfg, overrides),
                allow_unused_inputs=None)
     for key, value in (overrides or {}).items():
         if value is None or key == "config":
@@ -545,6 +546,8 @@ def parse_overrides(cfg, overrides):
             out["hist_dir"] = str(value)
         elif not tail and key == "mc_stats":
             out["mc_stats"] = _boolean(value, key)
+        elif not tail and key == "plots":
+            out["plots"] = _boolean(value, key)
         elif not tail and key == "allow_unused_inputs":
             out["allow_unused_inputs"] = _boolean(value, key)
         elif not tail and key == "inputs_param":
@@ -672,6 +675,8 @@ def describe_config(config):
     mcs = unc.get("mc_stats")
     knobs.append(_knob("mc_stats", "bool", mcs if isinstance(mcs, bool) else (mcs.get("enabled", True) if isinstance(mcs, dict) else None),
                        "MC statistical uncertainty on or off (null: the Model default)", "model"))
+    knobs.append(_knob("plots", "bool", True, "write the model figures (<outdir>/figures: the wide-range overview and the pre-fit "
+                       "stack of each channel); default on, 0 writes none", "figures"))
     knobs.append(_knob("hist_dir", "str", cfg.get("hist_dir", ""), "directory prepended to relative file names", "all samples"))
     fed = [s["name"] for s in samples if "input" in s]
     inputs = dict(param=inputs_param_name(cfg), samples=fed, allow_unused_inputs=bool(cfg.get("allow_unused_inputs", False)))
@@ -794,6 +799,7 @@ def make_model(config, **overrides):
         info["samples"][name] = {"weights": [{"file": f.path, "weight": w} for f, w in plist]}
 
     signals = {s["name"] for s in cfg["samples"] if s.get("signal", False)}
+    overview, windows = [], {}
     if not (signals & {n for n, e in enabled.items() if e}):
         raise ConfigError("no enabled signal sample: mark at least one enabled sample with \"signal\": true")
     for chc in cfg["channels"]:
@@ -811,6 +817,7 @@ def make_model(config, **overrides):
         except mc.ModelError as e:
             raise ConfigError(f"channel '{chc['name']}': {e}") from None
         ch = model.channel(chc["name"], obs, title=chc.get("title"))
+        windows[chc["name"]] = (win["lo"], win["hi"], o.get("title") or o["name"])
         yields = info["channels"][chc["name"]] = {"window": [win["lo"], win["hi"]], "bin_width": win["bin_width"],
                                                   "yields": {}}
         for p in chc["processes"]:
@@ -838,6 +845,8 @@ def make_model(config, **overrides):
                 ch.add(pname, shape, signal=sname in signals, title=_title(cfg, sname))
             except (mc.ModelError, ValueError) as e:
                 raise ConfigError(f"channel '{chc['name']}' process '{pname}': {e}") from None
+            overview.append(dict(channel=chc["name"], process=pname, signal=sname in signals, title=_title(cfg, sname) or pname,
+                                 hist=nominal.Clone(f"_ov_{chc['name']}_{pname}"), color=ch.processes[pname].color))
             yields["yields"][pname] = _window_yield(nominal, win["lo"], win["hi"])
 
     present = {pname for ch in info["channels"].values() for pname in ch["yields"]}
@@ -846,6 +855,11 @@ def make_model(config, **overrides):
             continue            # every process it names is disabled
         model.rate_param(r["name"], _sel(r["processes"]), channels=_sel(r.get("channels", "*")),
                          init=r.get("init", 1.), range=tuple(r.get("range", (0., 10.))))
+    if SCALE_PARAMETER not in {r["name"] for r in cfg.get("rate_params", [])}:
+        # the exposure scale of the livetime_scan task: every process, frozen at 1 by every task (a declared rate_param of
+        # that name replaces it)
+        model.rate_param(SCALE_PARAMETER, "*", init=1., range=(0., 100.))
+        info["auto_rate_params"] = [SCALE_PARAMETER]
     u = cfg.get("uncertainties", {})
     for x in u.get("lnN", []):
         if not any(_matches(pn, x["processes"]) for pn in present):
@@ -863,6 +877,8 @@ def make_model(config, **overrides):
         model.mc_stats(enabled=ms, auto=False)
     elif isinstance(ms, dict):
         model.mc_stats(**{"enabled": True, "auto": False, **ms})
+    model.overview = dict(entries=overview, windows=windows)      # read by write_overview()
+    model.figure_label = (cfg["name"], poi.get("reference", {}).get("label"))
     return model, info
 
 
@@ -885,13 +901,202 @@ def _flat(overrides):
     return {k: v for k, v in (overrides or {}).items() if v is not None and k != "config"}
 
 
+MAX_OVERVIEW_BINS = 200      # a finer source histogram is merged for display ...
+TARGET_OVERVIEW_BINS = 100   # ... to at most this many bins
+
+
+def _merge_factor(nbins):
+    """Number of source bins merged per display bin: 1 up to MAX_OVERVIEW_BINS bins, else the smallest divisor of nbins
+    that gives at most TARGET_OVERVIEW_BINS bins (the plain ceiling if no divisor is within a factor 2 of it)."""
+    if nbins <= MAX_OVERVIEW_BINS:
+        return 1
+    least = -(-nbins // TARGET_OVERVIEW_BINS)
+    for f in range(least, 2 * least + 1):
+        if nbins % f == 0:
+            return f
+    return least
+
+
+def _display(h):
+    """(edges, values, errors, merge factor) of a source histogram, merged for display if it is very fine."""
+    import numpy as np
+    n = h.GetNbinsX()
+    edges = np.array([h.GetXaxis().GetBinLowEdge(i) for i in range(1, n + 2)])
+    vals = np.array([h.GetBinContent(i) for i in range(1, n + 1)])
+    var = np.array([h.GetBinError(i) ** 2 for i in range(1, n + 1)])
+    f = _merge_factor(n)
+    if f > 1:
+        starts = np.arange(0, n, f)
+        vals, var = np.add.reduceat(vals, starts), np.add.reduceat(var, starts)
+        edges = np.append(edges[starts], edges[-1])
+    return edges, vals, var, f
+
+
+def _overview_channel(entries, window, obs_title, path, logy, label):
+    """One wide-range figure: the backgrounds stacked (smallest at the bottom), the signals as lines, MC statistical
+    error bars on the stacked total and the fit window marked."""
+    import numpy as np
+    import ROOT
+    from mu2ecombine import plots
+    plots._style()
+    shown = [(e,) + _display(e["hist"]) for e in entries]
+    edges = shown[0][1]
+    bkg = sorted([x for x in shown if not x[0]["signal"]], key=lambda x: x[2].sum())
+    sig = [x for x in shown if x[0]["signal"]]
+    merged = shown[0][4]
+    c = plots._single_canvas()
+    keep = []
+    cumulative, var, stack = np.zeros(len(edges) - 1), np.zeros(len(edges) - 1), []
+    for i, (e, _, v, w, _) in enumerate(bkg):
+        cumulative, var = cumulative + v, var + w
+        h = plots._hist(f"_ov_stack_{i}", edges, cumulative)
+        color = e["color"]
+        h.SetFillColor((ROOT.TColor.GetColor(color) if isinstance(color, str) else int(color)) if color is not None
+                       else ROOT.TColor.GetColor(plots.COLORS[i % len(plots.COLORS)]))
+        h.SetLineColor(ROOT.kBlack)
+        h.SetLineWidth(1)
+        stack.append((e, h))
+    total = plots._hist("_ov_total", edges, cumulative, np.sqrt(var))
+    total.SetMarkerStyle(1)
+    total.SetMarkerSize(0)
+    total.SetLineColor(ROOT.kBlack)
+    total.SetLineWidth(2)
+    sig_hists = []
+    for i, (e, _, v, _, _) in enumerate(sig):
+        h = plots._hist(f"_ov_sig_{i}", edges, v)
+        h.SetLineColor(ROOT.TColor.GetColor(e["color"]) if isinstance(e["color"], str) else
+                       (int(e["color"]) if e["color"] is not None else [ROOT.kRed, ROOT.kMagenta + 1, ROOT.kGreen + 2][i % 3]))
+        h.SetLineWidth(2)
+        sig_hists.append((e, h))
+    top = max([(cumulative + np.sqrt(var)).max()] + [h.GetMaximum() for _, h in sig_hists] + [1e-9])
+    allv = np.concatenate([cumulative] + [h_v for _, _, h_v, _, _ in sig] + [cumulative])
+    frame = plots._hist("_ov_frame", edges, np.zeros(len(edges) - 1))
+    unit_title = plots._bin_width_title(obs_title, edges)
+    frame.SetTitle(f";{obs_title};{unit_title}")
+    plots._axes(frame, 0.05, 0.05, 1.2 if not logy else 1.2)
+    if logy:
+        lo, hi = plots._log_range(allv, top)
+        frame.SetMinimum(lo)
+        frame.SetMaximum(lo * (top / lo) ** (1. / 0.73) if top > lo else 10 * lo)
+    else:
+        frame.SetMinimum(0.)
+        frame.SetMaximum(1.4 * top)
+    frame.Draw("axis")
+    ymin, ymax = frame.GetMinimum(), frame.GetMaximum()
+    lo_w, hi_w = max(window[0], edges[0]), min(window[1], edges[-1])
+    box = ROOT.TBox(lo_w, ymin, hi_w, ymax)
+    box.SetFillColorAlpha(ROOT.kAzure - 9, 0.25)
+    box.SetLineWidth(0)
+    box.Draw()
+    lines = []
+    for x in (lo_w, hi_w):
+        ln = ROOT.TLine(x, ymin, x, ymax)
+        ln.SetLineStyle(2)
+        ln.SetLineColor(ROOT.kAzure + 2)
+        ln.Draw()
+        lines.append(ln)
+    for _, h in reversed(stack):
+        h.Draw("hist same")
+    for _, h in sig_hists:
+        h.Draw("hist same")
+    if stack:
+        total.Draw("E same")
+    leg = ROOT.TLegend(0.03 + c.GetLeftMargin(), 0.72, 0.98 - c.GetRightMargin(), 0.97 - c.GetTopMargin())
+    leg.SetNColumns(3)
+    leg.SetBorderSize(0)
+    leg.SetFillStyle(0)
+    leg.SetTextFont(plots.FONT)
+    leg.SetTextSize(0.04)
+    for e, h in sig_hists:
+        leg.AddEntry(h, e["title"], "L")
+    for e, h in reversed(stack):
+        leg.AddEntry(h, e["title"], "F")
+    if stack:
+        leg.AddEntry(total, "MC stat. unc.", "LE")
+    leg.AddEntry(box, "Fit window", "F")
+    leg.Draw()
+    plots._header(c, label, keep)
+    c.SetLogy(logy)
+    c.RedrawAxis()
+    c.SaveAs(path)
+    c.Close()
+    return merged
+
+
+def write_overview(model, figdir):
+    """<figdir>/<channel>_overview.png and _overview_log.png for each channel: every enabled sample's normalized source
+    histogram over its full range (same histogram, weights and scales as the model), the backgrounds stacked, the signals as
+    lines, the fit window marked and MC statistical error bars on the total. A source histogram of more than
+    MAX_OVERVIEW_BINS bins is merged for display (the bin width is in the y axis title). Returns the file paths."""
+    data = getattr(model, "overview", None)
+    if not data:
+        return []
+    os.makedirs(figdir, exist_ok=True)
+    paths = []
+    for name, (lo, hi, obs_title) in data["windows"].items():
+        entries = [e for e in data["entries"] if e["channel"] == name]
+        if not entries:
+            continue
+        for suffix, logy in (("", False), ("_log", True)):
+            path = os.path.join(figdir, f"{name}_overview{suffix}.png")
+            _overview_channel(entries, (lo, hi), obs_title, path, logy, model.figure_label)
+            paths.append(path)
+    return paths
+
+
+def _dropped_processes(outdir, info):
+    """[{channel, process, yield}] of the enabled processes that are not in the written card (no expected events in the
+    channel window; mu2ecombine drops them)."""
+    try:
+        with open(os.path.join(outdir, "model.json")) as f:
+            written = json.load(f)["channels"]
+    except (OSError, ValueError, KeyError):
+        return []
+    out = []
+    for ch, d in info["channels"].items():
+        kept = set(written.get(ch, {}).get("processes", {}))
+        out += [dict(channel=ch, process=p, window_yield=y, reason="no expected events in the channel window")
+                for p, y in d["yields"].items() if p not in kept]
+    return out
+
+
 def build(outdir, config="", **overrides):
     """Builder entry point (Mu2eStat contract): build the model of the JSON `config` with the flat overrides (see the
     module docstring and docs/config_builder.md) into `outdir`; returns outdir. Also writes config_builder.json there
-    (the expected yields and sample weights, for inspection)."""
+    (the expected yields and sample weights, for inspection) and, unless `plots=0`, the figures in <outdir>/figures
+    (the per-channel pre-fit stacks of mu2ecombine and the wide-range overviews). A figure failure does not fail the
+    build: it is recorded in config_builder.json under `figure_warnings`."""
     model, info = make_model(config, **overrides)
+    plots = overrides.get("plots")
+    plots = True if plots is None else _boolean(plots, "plots")
     os.makedirs(outdir, exist_ok=True)
-    model.write(outdir)
+    warnings = []
+    try:
+        model.write(outdir, plots=plots)
+    except Exception as e:                       # the model files are written before the figures
+        if not os.path.isfile(os.path.join(outdir, "combined.txt")):
+            raise
+        warnings.append(f"pre-fit figures: {type(e).__name__}: {e}")
+    figures = []
+    if plots:
+        try:
+            write_overview(model, os.path.join(outdir, "figures"))
+        except Exception as e:
+            warnings.append(f"overview figures: {type(e).__name__}: {e}")
+        figdir = os.path.join(outdir, "figures")
+        figures = sorted(os.path.join(figdir, f) for f in os.listdir(figdir) if f.endswith(".png")) if os.path.isdir(figdir) else []
+    info["plots"] = plots
+    dropped = _dropped_processes(outdir, info)
+    if dropped:
+        info["dropped_processes"] = dropped
+        for d in dropped:
+            print(f"WARNING: channel {d['channel']}: process {d['process']} has no expected events in the window; "
+                  "dropped from the card", file=sys.stderr)
+    info["figures"] = figures
+    if warnings:
+        info["figure_warnings"] = warnings
+        for w in warnings:
+            print(f"WARNING: {w}", file=sys.stderr)
     with open(os.path.join(outdir, "config_builder.json"), "w") as f:
         json.dump(info, f, indent=2, default=str)
     return outdir

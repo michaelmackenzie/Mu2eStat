@@ -74,7 +74,24 @@ def do_build(builder, params, out):
         with open(mj) as f:
             summary = json.load(f)
         meta.update(pois={k: list(v) for k, v in summary.get("pois", {}).items()}, channels=list(summary.get("channels", {})))
-    return result("success", f"model written to {model_dir}", files=[meta["card"]] + ([mj] if os.path.isfile(mj) else []), **meta)
+    cbj = os.path.join(model_dir, "config_builder.json")
+    if os.path.isfile(cbj):          # warnings recorded by the config builder
+        with open(cbj) as f:
+            cbi = json.load(f)
+        for k in ("dropped_processes", "figure_warnings"):
+            if cbi.get(k):
+                meta[k] = cbi[k]
+    figures = model_figures(model_dir)
+    if figures:
+        meta["figures"] = figures
+    return result("success", f"model written to {model_dir}" + (f" ({len(figures)} figures in {os.path.join(model_dir, 'figures')})" if figures else ""),
+                  files=[meta["card"]] + ([mj] if os.path.isfile(mj) else []) + figures, **meta)
+
+
+def model_figures(model_dir):
+    """Paths of the model figures (<model_dir>/figures/*.png) written by the builder, sorted; [] if none."""
+    figdir = os.path.join(model_dir, "figures")
+    return sorted(os.path.join(figdir, f) for f in os.listdir(figdir) if f.endswith(".png")) if os.path.isdir(figdir) else []
 
 
 def cmd_build(args):
@@ -107,6 +124,14 @@ def cmd_run(args):
     if not model:
         return _emit(result("error", "give --model or --builder"), args.json)
     res = run_task(args.task, model, workdir, params)
+    if args.builder and res.get("status") == "success":
+        for k in ("dropped_processes", "figure_warnings"):
+            if b["metadata"].get(k):
+                res["metadata"][k] = b["metadata"][k]
+        figures = b["metadata"].get("figures", [])
+        if figures:      # the figures of the model that was built for this run
+            res["metadata"]["model_figures"] = figures
+            res["files"] = list(res.get("files", [])) + [f for f in figures if f not in res.get("files", [])]
     return _emit(res, args.json)
 
 

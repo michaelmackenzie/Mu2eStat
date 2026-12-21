@@ -31,7 +31,7 @@ Unknown keys are errors that name the key path (`channels[sr].observable.lowedge
 | `samples[]` | `name`, `files` (list, summed) or `input` (pattern on the step's input files, see below), `signal` (default false), `enabled` (default true), `scale` (default 1), `title`, `files_mode`, `normalization` |
 | `channels[]` | `name`, `hist` (path inside `Ana/Hist`, e.g. `trk_40/obs`), `observable` `{name, lo, hi, bin_width, title}`, `processes`, `fixed_window`, `title` |
 | `channels[].processes[]` | `sample`, `name` (default: the sample name), `hist` (overrides the channel's), `variations` |
-| `rate_params[]` | `name`, `processes`, `channels` (default `*`), `init`, `range`: a free factor shared by the matching processes of several channels (a control-region constraint) |
+| `rate_params[]` | `name`, `processes`, `channels` (default `*`), `init`, `range`: a free factor shared by the matching processes of several channels (a control-region constraint). The builder also adds `yieldScale` (all processes and channels, init 1, range 0-100) unless a rate_param of that name is declared (yours is kept): every task freezes it at 1, and `livetime_scan` scans it. Recorded in `config_builder.json` as `auto_rate_params` |
 | `uncertainties.lnN[]` | `name`, `kappa` or `up`+`down`, `processes`, `channels` |
 | `uncertainties.shape_shift[]` | `name`, `shift`, `stretch`, `about`, `processes`, `channels`, `axis` (as `Model.shape_shift`) |
 | `uncertainties.unconstrained` | list of nuisance names given a flat prior |
@@ -68,9 +68,25 @@ window.
 | `signal_scale` | multiplies the signal samples |
 | `livetime_scale` | multiplies every livetime-normalized sample (not the `ngen` ones, signal included) |
 | `hist_dir`, `mc_stats=0/1` | as in the config |
+| `plots=0/1` | the model figures (default 1); see "Figures" |
 | `hist_files` (or the name in `inputs_param`), `inputs_param`, `allow_unused_inputs=0/1` | the step's input files (comma-separated), their parameter name, and the unused-inputs switch; see below |
 
 An unknown sample, channel, uncertainty name or override key is an error.
+
+## Figures and warnings
+
+`build` writes figures to `<outdir>/figures` unless `plots=0`: mu2ecombine's per-channel pre-fit stacks, inputs and templates
+(`<ch>_prefit[_log].png`, ...) and, from the config builder, `<ch>_overview.png` and `<ch>_overview_log.png`: every enabled
+sample's normalized source histogram over its **full range** (not only the window; same histogram, weights and scales as the
+model), backgrounds stacked, signals as lines, the fit window shaded, and MC statistical error bars on the stacked total (a
+bin filled by one MC event shows as a huge error bar). A source histogram of more than 200 bins is merged for display to at most
+100 (the y axis title gives the bin width). The header shows the model name and the `poi.reference.label`. The figure paths
+are in `metadata.figures` and `files` of the build result (`mu2estat build`, MCP `build_model`; `run_task` with a builder adds
+them as `metadata.model_figures`). A figure failure does not fail the build: it is `figure_warnings` in `config_builder.json`
+and in the result metadata.
+
+A process with no expected events in its channel window is dropped from the card by mu2ecombine; the builder records
+`dropped_processes` (channel, process, reason) in `config_builder.json` and in the result metadata, and prints a warning.
 
 ## Inputs from a workflow step
 

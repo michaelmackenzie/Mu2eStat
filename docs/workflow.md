@@ -76,6 +76,12 @@ python -m mu2estat describe limits          # parameters and metrics of a task
 
 `model.mc_stats(auto=True)` turns on Combine's autoMCStats; it is off by default.
 
+**Look at the figures.** The build writes `<out>/figures/*.png` (the config builder: `<ch>_overview.png`, the whole histogram
+range with the fit window marked and MC error bars; `<ch>_prefit.png`, ...) and lists them in its result. Check them before
+running anything: a background that is one MC event in the window, a window on the edge of a distribution, or a missing
+sample is obvious in a plot and invisible in the yields. After a fit, the `fit_diagnostics` task adds post-fit stacks and
+the nuisance pulls.
+
 ## 3. Run the studies
 
 ```bash

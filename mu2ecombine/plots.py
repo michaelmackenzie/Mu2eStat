@@ -648,7 +648,7 @@ FIT_DIRS = {"prefit": "Pre-fit", "fit_b": "Background-only fit", "fit_s": "Signa
 
 
 def _graph_values(g, widths):
-    n = g.GetN()
+    n = min(g.GetN(), len(widths))
     y = np.array([g.GetY()[i] for i in range(n)]) * widths[:n]
     lo = np.array([g.GetErrorYlow(i) for i in range(n)]) * widths[:n]
     hi = np.array([g.GetErrorYhigh(i) for i in range(n)]) * widths[:n]
@@ -686,11 +686,16 @@ def read_fitdiagnostics(path, model_dir="."):
                 if not obj.InheritsFrom("TH1") or obj.InheritsFrom("TH2"):
                     continue
                 n = obj.GetNbinsX()
-                if n != len(edges) - 1:
-                    raise ValueError(f"{name}/{key.GetName()}: {n} bins in {path}, {len(edges) - 1} in model.json")
                 widths = np.array([obj.GetXaxis().GetBinWidth(b) for b in range(1, n + 1)])
                 vals = np.array([obj.GetBinContent(b) for b in range(1, n + 1)]) * widths
                 errs = np.array([obj.GetBinError(b) for b in range(1, n + 1)]) * widths
+                nexp = len(edges) - 1
+                if n > nexp and np.all(vals[nexp:] < 1e-6):    # Combine fills empty bins with 1e-7
+                    # Combine gives every binned channel of a combined card the bin-index axis of the widest one; the
+                    # channel's own bins come first and the rest are empty (1e-7)
+                    n, widths, vals, errs = nexp, widths[:nexp], vals[:nexp], errs[:nexp]
+                if n != nexp:
+                    raise ValueError(f"{name}/{key.GetName()}: {n} bins in {path}, {nexp} in model.json")
                 if key.GetName() in ("total", "total_signal", "total_background"):
                     ch[key.GetName()] = (vals, errs)
                 else:

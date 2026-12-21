@@ -94,6 +94,7 @@ the types of the builder's defaults. `--model` accepts a model directory (with `
 | `fit_range_scan` | Expected limit vs. fit range, by narrowing the written model | `best_low`, `best_high`, `limit_exp_0_best`, `points` |
 | `bias_test` | Toys from one model fit with the same or another; pulls | `pull_mean`, `pull_width`, `r_bias`, `n_good` |
 | `envelope_scan` | r scans per envelope function and profiled index (discrete profiling) | `n_functions`, `envelope_max_deviation` |
+| `fit_diagnostics` | Signal+background FitDiagnostics fit (Asimov at `signal_strength` or observed); pre-/post-fit stacks and nuisance pull figures | `r_fit`, `r_err_lo`, `r_err_hi`, `fit_status`, `n_nuisances` |
 | `nuisance_comparison` | Limit with all nuisances profiled vs. frozen | `limit_exp_0_full`, `limit_exp_0_frozen`, `systematic_degradation` |
 
 The exposure scan needs the model to declare `model.rate_param("yieldScale", processes="*")`. Each scan point sets and freezes
