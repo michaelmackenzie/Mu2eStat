@@ -50,6 +50,26 @@ up, down = dio.variation("Scale", set=20)
 h = ROOT.TFile("any.root").Get("dir/name")     # any TH1 works directly
 ```
 
+### Normalization from the Norm tree
+
+Mu2eEvtAna writes N(generated), the processed-event count and the cosmic livetime to `Ana/data/Norm`, read from the input
+ntuples' subrun trees (MDC2025bi and later; MDC2025au ntuples have none). Two constructors use them:
+
+```python
+dio = mc.Sample.from_ngen(f, npot * rate)           # weight = npot * rate / N(generated)
+cry = mc.Sample.from_livetime(f_cry, exposure_s)    # weight = exposure [s] / simulated cosmic livetime [s]
+```
+
+- Counts are summed over the Norm entries (thread merges) and scaled by `nseen / nntuple` when only part of the input
+  entries was processed, so do not also pass `expected_events`.
+- **Nothing is estimated.** If the count is unavailable (`ngen_ok` / `live_ok` = 0: no subrun tree, a sample without a
+  generation count such as off-spill cosmics, a sample without a livetime product, or a Norm tree from an older
+  Mu2eEvtAna) an `InputError` is raised: give the weight explicitly with `Sample(f, weight=...)`.
+- If the subrun tree counts a different number of processed events than the ntuple has entries (`proc_ok` = 0, events
+  may be missing from the input) it also raises, unless `allow_missing_events=True`.
+- Split cosmic samples have a livetime per part: one `Sample.from_livetime` each, then add the histograms.
+- `f.norm()`, `f.generated()` and `f.livetime()` give the underlying numbers.
+
 Keep the dataset definitions of an analysis in their own module and import it, e.g. a dict of `Sample`s. Shared
 constants come from `plotter/physics/Mu2ePhysics.C`: `mc.mu2e_physics.run1a.npot`.
 
