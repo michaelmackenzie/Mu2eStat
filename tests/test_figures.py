@@ -94,7 +94,7 @@ class FigureTests(unittest.TestCase):
         old = os.path.join(self.tmp, "ys_old")
         shutil.copytree(auto, old)
         card = os.path.join(old, "combined.txt")
-        lines = [l for l in open(card) if not l.startswith("yieldScale")]
+        lines = [l for l in open(card) if not l.startswith(("yieldScale", "nuisance edit freeze yieldScale"))]
         open(card, "w").writelines(lines)
         a = run_task("limits", auto, os.path.join(self.tmp, "wa"), {})
         b = run_task("limits", old, os.path.join(self.tmp, "wb"), {})

@@ -20,19 +20,32 @@ import re
 import sys
 from urllib.parse import unquote, urlparse
 
-SCHEMA = "mu2estat.config_builder/1"
+SCHEMA = "mu2estat.config_builder/2"
+SCHEMA_V1 = "mu2estat.config_builder/1"      # still accepted, without the /2 keys (they say "requires schema /2")
+SCHEMAS = (SCHEMA_V1, SCHEMA)
 SCALE_PARAMETER = "yieldScale"      # the rate parameter the livetime_scan task scans (same as studies._common.SCALE_PARAMETER)
 
 # flat override families: prefix -> what the suffix names
-SAMPLE_OVERRIDES = ("scale", "exposure", "npot", "rate", "expected", "enable")
-GLOBAL_OVERRIDES = ("config", "hist_dir", "signal_scale", "livetime_scale", "mc_stats", "plots", "inputs_param", "allow_unused_inputs")
+SAMPLE_OVERRIDES = ("scale", "exposure", "npot", "rate", "expected", "enable", "ngen", "generated_livetime", "events", "weight",
+                    "spectrum_width")
+# sample override -> (normalization methods it applies to, key of the normalization block); `scale` and `enable` apply to all
+V2_SAMPLE_OVERRIDES = ("ngen", "generated_livetime", "events", "weight", "spectrum_width")
+NORM_KEYS = {"exposure": (("livetime",), "exposure"), "npot": (("ngen",), "npot"), "rate": (("ngen",), "rate"),
+             "expected": (("expected",), "events"), "ngen": (("ngen",), "ngen"),
+             "generated_livetime": (("livetime",), "generated_livetime"), "events": (("ngen", "livetime", "weight"), "events"),
+             "weight": (("weight",), "weight"), "spectrum_width": (("ngen",), "spectrum_width")}
+GLOBAL_OVERRIDES = ("config", "hist_dir", "signal_scale", "livetime_scale", "mc_stats", "plots", "inputs_param", "allow_unused_inputs",
+                    "npot_scale", "poi_lo", "poi_hi", "workspace")
+V2_TOP_KEYS = ("workspace", "groups", "card_comments", "figure_label", "scale_params")
+MODES = ("shape", "shape_only", "rate")      # variation modes of mu2ecombine.shapes.MODES (repeated: no ROOT import here)
 DEFAULT_INPUTS_PARAM = "hist_files"
 WINDOW_OVERRIDES = ("window_lo", "window_hi", "bin_width")      # optionally with a channel suffix: window_lo.sr
 
 # DEFAULTS tell the Mu2eStat CLI how to coerce the string parameters of the fixed names; the dotted overrides
 # (scale.<sample>, ...) are coerced here.
 DEFAULTS = dict(config="", hist_dir="", signal_scale=1., livetime_scale=1., window_lo=None, window_hi=None,
-                bin_width=None, mc_stats=None, plots=None, inputs_param="", allow_unused_inputs=None)
+                bin_width=None, mc_stats=None, plots=None, inputs_param="", allow_unused_inputs=None, npot_scale=1.,
+                poi_lo=None, poi_hi=None, workspace=None)
 
 _NAME = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -45,20 +58,24 @@ class ConfigError(ValueError):
 # Schema checking (no ROOT needed)
 
 class _Checker:
-    def __init__(self):
+    def __init__(self, v2=True):
         self.problems = []
+        self.v2 = v2             # the config's schema is /2: the keys listed as `v2` in keys() are allowed
 
     def error(self, path, msg):
         self.problems.append(f"{path}: {msg}" if path else msg)
 
-    def keys(self, obj, path, required=(), optional=()):
+    def keys(self, obj, path, required=(), optional=(), v2=()):
+        """Check the keys of an object; `v2` keys are accepted only if the config's schema is /2."""
         if not isinstance(obj, dict):
             self.error(path, f"expected an object, got {type(obj).__name__}")
             return False
         for k in obj:
-            if k not in required and k not in optional:
+            if k in v2 and not self.v2:
+                self.error(f"{path}.{k}" if path else k, f"requires schema {SCHEMA!r}")
+            elif k not in required and k not in optional and k not in v2:
                 self.error(f"{path}.{k}" if path else k, "unknown key (allowed: "
-                           f"{', '.join(sorted(set(required) | set(optional)))})")
+                           f"{', '.join(sorted(set(required) | set(optional) | set(v2)))})")
         ok = True
         for k in required:
             if k not in obj:
@@ -110,14 +127,24 @@ def _as_list(v):
 def validate_config(cfg):
     """Check the schema, types and cross references of a loaded config (a dict). Returns the list of problems (empty if
     valid); each names the key path. Reads no files."""
-    c = _Checker()
+    c = _Checker(isinstance(cfg, dict) and cfg.get("schema") == SCHEMA)
     if not c.keys(cfg, "", required=("schema", "name", "channels", "samples"),
                   optional=("hist_dir", "poi", "uncertainties", "rate_params", "description", "inputs_param",
-                            "allow_unused_inputs")):
+                            "allow_unused_inputs"), v2=V2_TOP_KEYS):
         return c.problems
-    if cfg["schema"] != SCHEMA:
-        c.error("schema", f"unsupported schema {cfg['schema']!r}, expected {SCHEMA!r}")
+    if cfg["schema"] not in SCHEMAS:
+        c.error("schema", f"unsupported schema {cfg['schema']!r}, expected {SCHEMA!r} (or the older {SCHEMA_V1!r})")
     c.string(cfg["name"], "name", name=True)
+    if "workspace" in cfg:
+        c.boolean(cfg["workspace"], "workspace")
+    if "figure_label" in cfg:
+        fl = cfg["figure_label"]
+        if not (isinstance(fl, list) and 1 <= len(fl) <= 2 and all(x is None or (isinstance(x, str) and x) for x in fl)):
+            c.error("figure_label", "expected [left, right] (one or two strings or nulls)")
+    if "card_comments" in cfg:
+        cc = cfg["card_comments"]
+        if not (isinstance(cc, list) and all(isinstance(x, str) and x and "\n" not in x for x in cc)):
+            c.error("card_comments", "expected a list of one-line strings (written as '# ...' lines at the top of every card)")
     if "hist_dir" in cfg and not isinstance(cfg["hist_dir"], str):
         c.error("hist_dir", "expected a string")
     if "inputs_param" in cfg:
@@ -148,7 +175,7 @@ def validate_config(cfg):
         for i, s in enumerate(cfg["samples"]):
             path = f"samples[{s['name'] if isinstance(s, dict) and isinstance(s.get('name'), str) else i}]"
             if not c.keys(s, path, required=("name", "normalization"),
-                          optional=("files", "input", "signal", "enabled", "scale", "title", "files_mode")):
+                          optional=("files", "input", "signal", "enabled", "scale", "title", "files_mode"), v2=("color",)):
                 continue
             if ("files" in s) == ("input" in s):
                 c.error(path, "give exactly one of 'files' (file names) and 'input' (a pattern for the step's input files)")
@@ -169,25 +196,49 @@ def validate_config(cfg):
                 c.number(s["scale"], f"{path}.scale", nonneg=True)
             if "title" in s:
                 c.string(s["title"], f"{path}.title")
+            if "color" in s and not (isinstance(s["color"], int) and not isinstance(s["color"], bool)
+                                     or (isinstance(s["color"], str) and re.match(r"^#[0-9A-Fa-f]{6}$", s["color"]))):
+                c.error(f"{path}.color", "expected a ROOT color index or a string '#rrggbb'")
             if "files_mode" in s and s["files_mode"] not in ("pooled", "parts"):
                 c.error(f"{path}.files_mode", "use 'pooled' or 'parts'")
             n = s["normalization"]
-            if not c.keys(n, f"{path}.normalization", required=("method",),
-                          optional=("npot", "rate", "exposure", "events")):
+            npath = f"{path}.normalization"
+            if not c.keys(n, npath, required=("method",),
+                          optional=("npot", "rate", "exposure", "events", "ngen", "generated_livetime", "weight",
+                                    "spectrum_width")):
                 continue
-            need = {"ngen": ("npot", "rate"), "livetime": ("exposure",), "expected": ("events",)}
+            # method -> (required keys, optional keys); the optional ones and the 'weight' method are schema /2
+            need = {"ngen": (("npot", "rate"), ("ngen", "events", "spectrum_width")),
+                    "livetime": (("exposure",), ("generated_livetime", "events")),
+                    "expected": (("events",), ()), "weight": (("weight",), ("events",))}
             m = n["method"]
             if m not in need:
-                c.error(f"{path}.normalization.method", f"unknown method {m!r}, use ngen, livetime or expected")
+                c.error(f"{npath}.method", f"unknown method {m!r}, use ngen, livetime, expected or weight")
                 continue
+            req, opt = need[m]
+            if m == "weight" and not c.v2:
+                c.error(f"{npath}.method", f"'weight' requires schema {SCHEMA!r}")
             for k in n:
-                if k != "method" and k not in need[m]:
-                    c.error(f"{path}.normalization.{k}", f"not used by method '{m}' (it takes {', '.join(need[m])})")
-            for k in need[m]:
+                if k == "method":
+                    continue
+                if k not in req + opt:
+                    c.error(f"{npath}.{k}", f"not used by method '{m}' (it takes {', '.join(req + opt)})")
+                elif k in opt and not c.v2:
+                    c.error(f"{npath}.{k}", f"requires schema {SCHEMA!r}")
+            for k in req:
                 if k not in n:
-                    c.error(f"{path}.normalization.{k}", f"required by method '{m}'")
-                else:
-                    c.number(n[k], f"{path}.normalization.{k}", positive=True)
+                    c.error(f"{npath}.{k}", f"required by method '{m}'")
+            for k in req + opt:
+                if k in n:
+                    c.number(n[k], f"{npath}.{k}", positive=True)
+            count = {"ngen": "ngen", "livetime": "generated_livetime"}.get(m)
+            if count and "events" in n and count not in n:
+                c.error(f"{npath}.events", f"the completeness 'events' needs the explicit '{count}' (with the Norm tree's "
+                        "count the builder already corrects for events not processed); the override "
+                        f"{count}.{s.get('name')} can supply it")
+            nfiles = len(_as_list(s["files"])) if "files" in s and isinstance(_as_list(s["files"]), list) else 1
+            if count and count in n and nfiles > 1 and s.get("files_mode", "parts" if m == "livetime" else "pooled") == "parts":
+                c.error(f"{path}.files_mode", f"an explicit '{count}' is the total of all the files: use 'pooled' (or one file)")
             if m == "expected" and "files" in s and isinstance(_as_list(s["files"]), list) and len(_as_list(s["files"])) != 1:
                 c.error(f"{path}.files", "method 'expected' needs exactly one file")
 
@@ -198,7 +249,7 @@ def validate_config(cfg):
         for i, ch in enumerate(cfg["channels"]):
             path = f"channels[{ch['name'] if isinstance(ch, dict) and isinstance(ch.get('name'), str) else i}]"
             if not c.keys(ch, path, required=("name", "observable", "hist", "processes"),
-                          optional=("title", "fixed_window")):
+                          optional=("title", "fixed_window"), v2=("blind",)):
                 continue
             if not c.string(ch["name"], f"{path}.name", name=True):
                 continue
@@ -208,6 +259,12 @@ def validate_config(cfg):
             c.string(ch["hist"], f"{path}.hist")
             if "fixed_window" in ch:
                 c.boolean(ch["fixed_window"], f"{path}.fixed_window")
+            if "blind" in ch:
+                b = ch["blind"]
+                if not (isinstance(b, list) and len(b) == 2 and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                                                                    for x in b) and b[0] < b[1]):
+                    c.error(f"{path}.blind", "expected [lo, hi] with lo < hi (the window excluded from envelope fits "
+                            "and marked on figures)")
             if "title" in ch:
                 c.string(ch["title"], f"{path}.title")
             o = ch["observable"]
@@ -267,8 +324,8 @@ def validate_config(cfg):
                         for k2 in ("set", "hist"):
                             if k2 in v:
                                 c.error(f"{vp}.{k2}", "only used with 'systematic'")
-                    if "mode" in v and not isinstance(v["mode"], str):
-                        c.error(f"{vp}.mode", "expected a string")
+                    if "mode" in v and v["mode"] not in MODES:
+                        c.error(f"{vp}.mode", f"unknown mode {v['mode']!r}, use one of {', '.join(MODES)}")
 
     obs_seen = {}
     for ch in channels.values():
@@ -295,9 +352,11 @@ def validate_config(cfg):
 
     for i, r in enumerate(cfg.get("rate_params", [])):
         path = f"rate_params[{i}]"
-        if not c.keys(r, path, required=("name", "processes"), optional=("channels", "init", "range")):
+        if not c.keys(r, path, required=("name", "processes"), optional=("channels", "init", "range"), v2=("frozen",)):
             continue
         c.string(r["name"], f"{path}.name", name=True)
+        if "frozen" in r:
+            c.boolean(r["frozen"], f"{path}.frozen")
         check_selection(r["processes"], f"{path}.processes", all_procs, "process")
         if "channels" in r:
             check_selection(r["channels"], f"{path}.channels", set(channels), "channel")
@@ -310,13 +369,16 @@ def validate_config(cfg):
                 c.error(f"{path}.range", "expected [lo, hi] with lo < hi")
 
     u = cfg.get("uncertainties", {})
-    if c.keys(u, "uncertainties", optional=("lnN", "shape_shift", "unconstrained", "mc_stats")):
+    if c.keys(u, "uncertainties", optional=("lnN", "shape_shift", "unconstrained", "mc_stats"), v2=("params",)):
         names = set()
         for i, x in enumerate(u.get("lnN", [])):
             path = f"uncertainties.lnN[{i}]"
-            if not c.keys(x, path, required=("name", "processes"), optional=("kappa", "up", "down", "channels")):
+            if not c.keys(x, path, required=("name", "processes"), optional=("kappa", "up", "down", "channels"),
+                          v2=("group",)):
                 continue
             c.string(x["name"], f"{path}.name", name=True)
+            if "group" in x:
+                c.string(x["group"], f"{path}.group", name=True)
             if x["name"] in names:
                 c.error(path, f"duplicate uncertainty name {x['name']!r}")
             names.add(x["name"])
@@ -373,6 +435,54 @@ def validate_config(cfg):
                             c.number(m[k], f"uncertainties.mc_stats.{k}", nonneg=True)
             elif not isinstance(m, bool):
                 c.error("uncertainties.mc_stats", "expected true, false or an object")
+        if "params" in u:
+            if not isinstance(u["params"], list) or not u["params"]:
+                c.error("uncertainties.params", "expected a non-empty list")
+            else:
+                seen_params = set()
+                for i, x in enumerate(u["params"]):
+                    path = f"uncertainties.params[{i}]"
+                    if not c.keys(x, path, required=("name", "sigma"), optional=("mean",)):
+                        continue
+                    c.string(x["name"], f"{path}.name", name=True)
+                    if x["name"] in names or x["name"] in seen_params:
+                        c.error(path, f"duplicate uncertainty name {x['name']!r}")
+                    seen_params.add(x["name"])
+                    c.number(x["sigma"], f"{path}.sigma", positive=True)
+                    if "mean" in x:
+                        c.number(x["mean"], f"{path}.mean")
+    sp = cfg.get("scale_params")
+    if sp is not None and c.keys(sp, "scale_params", optional=("processes", "init", "range", "frozen")):
+        if "processes" in sp:
+            check_selection(sp["processes"], "scale_params.processes", all_procs, "process")
+        if "init" in sp:
+            c.number(sp["init"], "scale_params.init")
+        if "frozen" in sp:
+            c.boolean(sp["frozen"], "scale_params.frozen")
+        if "range" in sp:
+            rr = sp["range"]
+            if not (isinstance(rr, list) and len(rr) == 2 and all(isinstance(x, (int, float)) for x in rr) and rr[0] < rr[1]):
+                c.error("scale_params.range", "expected [lo, hi] with lo < hi")
+        clash = sorted({f"scale_{p}" for p in all_procs} & {r.get("name") for r in cfg.get("rate_params", [])
+                                                           if isinstance(r, dict)})
+        for n_ in clash:
+            c.error("scale_params", f"the rate parameter {n_!r} is also declared in rate_params")
+    if "groups" in cfg:
+        g = cfg["groups"]
+        if isinstance(g, dict) and g:
+            known = _nuisance_names(cfg, channels)
+            for gname, pats in g.items():
+                gp = f"groups.{gname}"
+                if not _NAME.match(str(gname)):
+                    c.error(gp, f"group name {gname!r}: use letters, digits and underscores")
+                    continue
+                if not c.strings(pats, gp):
+                    continue
+                for pat in _as_list(pats):
+                    if not any(fnmatch.fnmatchcase(k, pat) for k in known):
+                        c.error(gp, f"pattern {pat!r} matches no nuisance (defined: {', '.join(sorted(known)) or 'none'})")
+        else:
+            c.error("groups", "expected an object {group name: nuisance name or pattern (or a list of them)}")
     # a signal sample should feed at least one channel; an enabled sample feeding none is probably a mistake
     for name, s in samples.items():
         if isinstance(s, dict) and s.get("enabled", True) and not any(name in {p.get("sample") for p in ch["processes"]
@@ -381,6 +491,25 @@ def validate_config(cfg):
                                                                       if isinstance(ch.get("processes"), list)):
             c.error(f"samples[{name}]", "enabled but used by no channel")
     return c.problems
+
+
+def _nuisance_names(cfg, channels):
+    """Nuisance names a group pattern can match: the lnN, shape_shift, variation and param names, and (if mc_stats is not
+    switched off) the per-channel, per-process mcstat_<channel>_<process>."""
+    u = cfg.get("uncertainties", {})
+    names = []                                           # in declaration order (the order of a group's members)
+    if isinstance(u, dict):
+        for key in ("lnN", "shape_shift", "params"):
+            names += [x["name"] for x in u.get(key, []) if isinstance(x, dict) and isinstance(x.get("name"), str)]
+    for ch in channels.values():
+        for p in ch.get("processes", []):
+            if isinstance(p, dict):
+                names += [v["name"] for v in p.get("variations", []) if isinstance(v, dict) and isinstance(v.get("name"), str)]
+    for ch in channels.values():
+        for p in ch.get("processes", []):
+            if isinstance(p, dict) and isinstance(ch.get("name"), str):
+                names.append(f"mcstat_{ch['name']}_{p.get('name', p.get('sample'))}")
+    return list(dict.fromkeys(names))
 
 
 def _boolean(v, key):
@@ -507,7 +636,7 @@ def parse_overrides(cfg, overrides):
     out = {k: {} for k in SAMPLE_OVERRIDES}
     out.update(lnN={}, window={"lo": {}, "hi": {}, "bin_width": {}}, signal_scale=1., livetime_scale=1.,
                hist_dir=None, mc_stats=None, plots=None, inputs=[], inputs_param=inputs_param_name(cfg, overrides),
-               allow_unused_inputs=None)
+               allow_unused_inputs=None, npot_scale=1., poi_lo=None, poi_hi=None, workspace=None)
     for key, value in (overrides or {}).items():
         if value is None or key == "config":
             continue
@@ -525,10 +654,12 @@ def parse_overrides(cfg, overrides):
             if head == "scale":
                 out["scale"][tail] = _number(value, key, nonneg=True)
                 continue
-            needs = {"exposure": "livetime", "npot": "ngen", "rate": "ngen", "expected": "expected"}[head]
-            if norm != needs:
+            needs = NORM_KEYS[head][0]
+            if cfg["schema"] != SCHEMA and head in V2_SAMPLE_OVERRIDES:
+                raise ConfigError(f"override {key}: requires schema {SCHEMA!r}")
+            if norm not in needs:
                 raise ConfigError(f"override {key}: sample {tail!r} is normalized by '{norm}', "
-                                  f"{head} applies to '{needs}' samples")
+                                  f"{head} applies to {' / '.join(repr(x) for x in needs)} samples")
             out[head][tail] = _number(value, key, positive=True)
         elif head == "lnN":
             if tail not in lnN:
@@ -542,6 +673,12 @@ def parse_overrides(cfg, overrides):
             out["window"][what][tail or None] = _number(value, key, positive=(what == "bin_width"))
         elif not tail and key in ("signal_scale", "livetime_scale"):
             out[key] = _number(value, key, nonneg=True)
+        elif not tail and key == "npot_scale":
+            out[key] = _number(value, key, positive=True)
+        elif not tail and key in ("poi_lo", "poi_hi"):
+            out[key] = _number(value, key)
+        elif not tail and key == "workspace":
+            out["workspace"] = _boolean(value, key)
         elif not tail and key == "hist_dir":
             out["hist_dir"] = str(value)
         elif not tail and key == "mc_stats":
@@ -556,6 +693,10 @@ def parse_overrides(cfg, overrides):
             known = [f"{p}.<sample>" for p in SAMPLE_OVERRIDES] + ["lnN.<name>"] \
                 + [f"{w}[.<channel>]" for w in WINDOW_OVERRIDES] + list(GLOBAL_OVERRIDES) + [out["inputs_param"]]
             raise ConfigError(f"unknown override {key!r}; available: {', '.join(known)}")
+    lo = out["poi_lo"] if out["poi_lo"] is not None else cfg.get("poi", {}).get("range", (0., 20.))[0]
+    hi = out["poi_hi"] if out["poi_hi"] is not None else cfg.get("poi", {}).get("range", (0., 20.))[1]
+    if lo >= hi and (out["poi_lo"] is not None or out["poi_hi"] is not None):
+        raise ConfigError(f"override poi_lo/poi_hi: the POI range [{lo:g}, {hi:g}] is empty")
     return out
 
 
@@ -612,6 +753,7 @@ def describe_config(config):
     problems = validate_config(cfg)
     if problems:
         return dict(schema=SCHEMA, name=cfg.get("name") if isinstance(cfg, dict) else None, problems=problems, knobs=[])
+    v2 = cfg["schema"] == SCHEMA
 
     knobs, samples = [], []
     for s in cfg["samples"]:
@@ -637,14 +779,26 @@ def describe_config(config):
         elif method == "ngen":
             knobs.append(_knob(f"npot.{n}", "float", norm["npot"], "protons on target of the normalization (> 0)", f"sample {n}"))
             knobs.append(_knob(f"rate.{n}", "float", norm["rate"], "rate per POT of the normalization (> 0)", f"sample {n}"))
-        else:
+        elif method == "expected":
             knobs.append(_knob(f"expected.{n}", "float", norm["events"], "expected events of the full dataset (> 0)", f"sample {n}"))
+        if v2:
+            for head, what in (("ngen", "N(generated) of the dataset, replacing the Norm tree's count (> 0; must agree with it if "
+                                        "that is available)"),
+                               ("generated_livetime", "generated cosmic livetime in seconds, replacing the Norm tree's (> 0)"),
+                               ("weight", "per-event weight of the 'weight' method (> 0)"),
+                               ("spectrum_width", "width factor (e.g. Emax - Emin of a flat spectrum) multiplying the weight (> 0)"),
+                               ("events", "events of the full dataset: the completeness events / events seen scales the "
+                                          "histograms (> 0)")):
+                methods, key = NORM_KEYS[head]
+                if method in methods:
+                    knobs.append(_knob(f"{head}.{n}", "float", norm.get(key), what, f"sample {n}"))
 
     channels = []
     for ch in cfg["channels"]:
         o = ch["observable"]
         channels.append(dict(name=ch["name"], hist=ch["hist"], observable=o["name"], window=[o["lo"], o["hi"]],
                              bin_width=o["bin_width"], fixed_window=bool(ch.get("fixed_window", False)),
+                             blind=ch.get("blind"),
                              processes=[p.get("name", p["sample"]) for p in ch["processes"]]))
         for key, val, what in (("window_lo", o["lo"], "lower edge of the observable window"),
                                ("window_hi", o["hi"], "upper edge of the observable window"),
@@ -657,6 +811,15 @@ def describe_config(config):
                                "channels " + ", ".join(free)))
     sig = [s["name"] for s in samples if s["signal"]]
     live = [s["name"] for s in samples if s["normalization"] == "livetime"]
+    ngens = [s["name"] for s in samples if s["normalization"] == "ngen"]
+    if ngens:
+        knobs.append(_knob("npot_scale", "float", 1., "multiplies the POT of every 'ngen' sample (> 0), e.g. 1BB -> 2BB "
+                           "exposure", "samples " + ", ".join(ngens)))
+    prange = cfg.get("poi", {}).get("range", [0., 20.])
+    knobs.append(_knob("poi_lo", "float", prange[0], "lower end of the signal-strength range", "model"))
+    knobs.append(_knob("poi_hi", "float", prange[1], "upper end of the signal-strength range", "model"))
+    knobs.append(_knob("workspace", "bool", bool(cfg.get("workspace", False)), "write template channels as workspaces too",
+                       "model"))
     if sig:
         knobs.append(_knob("signal_scale", "float", 1., "multiplies every signal sample (>= 0)", "samples " + ", ".join(sig)))
     if live:
@@ -688,8 +851,12 @@ def describe_config(config):
     uncertainties = dict(lnN=lnN, shape_shift=[dict(name=x["name"], shift=x.get("shift"), processes=_sel(x["processes"]))
                                                for x in unc.get("shape_shift", [])],
                          unconstrained=list(unc.get("unconstrained", [])), mc_stats=mcs,
-                         rate_params=[dict(name=x["name"], init=x.get("init"), range=x.get("range")) for x in cfg.get("rate_params", [])])
-    return dict(schema=SCHEMA, name=cfg["name"], problems=[], samples=samples, channels=channels, uncertainties=uncertainties,
+                         rate_params=[dict(name=x["name"], init=x.get("init"), range=x.get("range"), frozen=bool(x.get("frozen", False)))
+                                      for x in cfg.get("rate_params", [])],
+                         params=[dict(name=x["name"], mean=x.get("mean", 0.), sigma=x["sigma"]) for x in unc.get("params", [])],
+                         groups={g: _as_list(v) for g, v in cfg.get("groups", {}).items()},
+                         scale_params=cfg.get("scale_params"))
+    return dict(schema=cfg["schema"], name=cfg["name"], problems=[], samples=samples, channels=channels, uncertainties=uncertainties,
                 inputs=inputs, knobs=knobs)
 
 
@@ -713,30 +880,82 @@ def _resolve(path, hist_dir):
     return os.path.join(hist_dir, path)
 
 
+def _completeness(mc, name, files, events):
+    """Factor events / (events the analyzer saw in `files`): the histograms of a partly processed dataset are scaled up to
+    the full dataset's `events` (as mu2ecombine.Sample does with expected_events). 1 if `events` is None."""
+    if events is None:
+        return 1.
+    seen = 0
+    for f in files:
+        n = f.events_seen()
+        if n is None:
+            raise mc.InputError(f"{f.path} has no Norm tree, so the completeness 'events' cannot be computed")
+        seen += n
+    if seen <= 0:
+        raise mc.InputError("the Norm trees report no events seen")
+    factor = float(events) / seen
+    if factor < 1. - 1e-9:
+        print(f"WARNING: sample '{name}': {seen} events seen but {events:.0f} stated in the dataset; check 'events'",
+              file=sys.stderr)
+    return factor
+
+
+def _explicit_count(mc, name, files, mode, total, count, kind, events):
+    """[(file, weight)] for an explicit N(gen) / generated livetime `count` (the config states it because the Norm tree has
+    none). Rule: if every file's Norm tree has a usable count (ngen_ok / live_ok), their sum must agree with the explicit
+    number to 1e-6 (relative), else it is an error: nothing silently wins. `events` adds the completeness."""
+    if mode == "parts" and len(files) > 1:
+        raise ConfigError(f"sample '{name}': an explicit {kind} is the total of all the files; use files_mode 'pooled'")
+    attr, flag = ("ngen", "ngen_ok") if kind == "ngen" else ("livetime", "live_ok")
+    norms = [f.norm() for f in files]
+    if all(c is not None and getattr(c, flag) for c in norms):
+        tree = sum(getattr(c, attr) for c in norms)
+        if abs(tree / count - 1.) > 1e-6:
+            raise ConfigError(f"sample '{name}': the stated {kind} {count:.10g} disagrees with the Norm tree's "
+                              f"{tree:.10g} (the Norm count is usable here, so the two must agree): remove the stated "
+                              "number to use the tree, or fix it")
+    factor = _completeness(mc, name, files, events)
+    return [(f, total / count * factor) for f in files], dict(source="config", count=count, completeness=factor)
+
+
 def _norm_weights(mc, name, sample, ov, files):
-    """[(Mu2eEvtAnaFile, weight)] for the sample from its normalization (N(gen) / livetime from the Norm trees)."""
+    """([(Mu2eEvtAnaFile, weight)], detail) for the sample from its normalization: N(gen) / livetime from the Norm trees, or
+    the explicit numbers of the config (`ngen`, `generated_livetime`, `weight`, with the completeness `events`)."""
     n = sample["normalization"]
     method = n["method"]
     mode = sample.get("files_mode", "parts" if method == "livetime" else "pooled")
+    num = lambda key, default=None: ov[key].get(name, n.get(key, default))       # noqa: E731
     try:
         if method == "expected":
             f = files[0]
             expected = ov["expected"].get(name, n["events"])
             s = mc.Sample(f, expected_events=expected, name=name)
-            return [(f, s.weight)]
+            return [(f, s.weight)], dict(source="config")
+        if method == "weight":
+            factor = _completeness(mc, name, files, num("events"))
+            return [(f, num("weight") * factor) for f in files], dict(source="config", completeness=factor)
         if method == "ngen":
-            total = ov["npot"].get(name, n["npot"]) * ov["rate"].get(name, n["rate"])
-            count = lambda f: f.generated()                       # noqa: E731
+            total = num("npot") * ov["npot_scale"] * num("rate") * num("spectrum_width", 1.)
+            count = num("ngen")
+            getter = lambda f: f.generated()                                          # noqa: E731
         else:
-            total = ov["exposure"].get(name, n["exposure"])
-            count = lambda f: f.livetime()                        # noqa: E731
+            total = num("exposure")
+            count = num("generated_livetime")
+            getter = lambda f: f.livetime()                                           # noqa: E731
+        if count is not None:
+            return _explicit_count(mc, name, files, mode, total, count, "ngen" if method == "ngen" else "livetime",
+                                   num("events"))
+        if num("events") is not None:
+            raise ConfigError(f"sample '{name}': 'events' (completeness) needs an explicit "
+                              f"{'ngen' if method == 'ngen' else 'generated_livetime'}")
         if mode == "pooled":
-            denom = sum(count(f) for f in files)
-            return [(f, total / denom) for f in files]
-        return [(f, total / count(f)) for f in files]
+            denom = sum(getter(f) for f in files)
+            return [(f, total / denom) for f in files], dict(source="norm tree", count=denom)
+        return [(f, total / getter(f)) for f in files], dict(source="norm tree")
     except mc.InputError as e:
         raise ConfigError(f"sample '{name}' ({method} normalization): {e}. Nothing is estimated in its place; fix the "
-                          "input, or state the expected events with normalization method 'expected'") from None
+                          "input, state the count in the normalization block ('ngen', 'generated_livetime' or method "
+                          "'weight') or the expected events with method 'expected'") from None
 
 
 def _window_yield(h, lo, hi):
@@ -756,7 +975,7 @@ def make_model(config, **overrides):
     hist_dir = os.path.expandvars(os.path.expanduser(hist_dir)) if hist_dir else ""
 
     # samples: enabled ones, with their file objects, per-part weights and total scale factor
-    enabled, parts = {s["name"]: ov["enable"].get(s["name"], s.get("enabled", True)) for s in cfg["samples"]}, {}
+    enabled, parts, details = {s["name"]: ov["enable"].get(s["name"], s.get("enabled", True)) for s in cfg["samples"]}, {}, {}
     from_input = resolve_inputs(cfg, ov["inputs"], enabled, ov["allow_unused_inputs"])
     for s in cfg["samples"]:
         name = s["name"]
@@ -767,13 +986,14 @@ def make_model(config, **overrides):
         else:
             paths = [_resolve(os.path.expandvars(p), hist_dir) for p in _as_list(s["files"])]
         files = [mc.Mu2eEvtAnaFile(p) for p in paths]
-        weights = _norm_weights(mc, name, s, ov, files)
+        weights, details[name] = _norm_weights(mc, name, s, ov, files)
         factor = ov["scale"].get(name, s.get("scale", 1.))
         if s.get("signal", False):
             factor *= ov["signal_scale"]
         if s["normalization"]["method"] == "livetime":
             factor *= ov["livetime_scale"]
         parts[name] = [(f, w * factor) for f, w in weights]
+        details[name]["factor"] = factor
 
     def summed(name, getter, label):
         total = None
@@ -790,13 +1010,20 @@ def make_model(config, **overrides):
         return total
 
     poi = cfg.get("poi", {})
-    model = mc.Model(cfg["name"], poi_range=tuple(poi.get("range", (0., 20.))))
-    info = {"name": cfg["name"], "schema": SCHEMA, "channels": {}, "samples": {}, "overrides": _flat(overrides),
+    prange = list(poi.get("range", (0., 20.)))
+    if ov["poi_lo"] is not None:
+        prange[0] = ov["poi_lo"]
+    if ov["poi_hi"] is not None:
+        prange[1] = ov["poi_hi"]
+    workspace = ov["workspace"] if ov["workspace"] is not None else cfg.get("workspace", False)
+    model = mc.Model(cfg["name"], poi_range=tuple(prange), workspace=workspace)
+    info = {"name": cfg["name"], "schema": cfg["schema"], "channels": {}, "samples": {}, "overrides": _flat(overrides),
             "enabled": enabled}
     if "reference" in poi:
         info["poi_reference"] = poi["reference"]
     for name, plist in parts.items():
-        info["samples"][name] = {"weights": [{"file": f.path, "weight": w} for f, w in plist]}
+        info["samples"][name] = {"weights": [{"file": f.path, "weight": w} for f, w in plist],
+                                 "normalization": details[name]}
 
     signals = {s["name"] for s in cfg["samples"] if s.get("signal", False)}
     overview, windows = [], {}
@@ -816,7 +1043,7 @@ def make_model(config, **overrides):
             obs = mc.observable(o["name"], win["lo"], win["hi"], bin_width=win["bin_width"], title=o.get("title"))
         except mc.ModelError as e:
             raise ConfigError(f"channel '{chc['name']}': {e}") from None
-        ch = model.channel(chc["name"], obs, title=chc.get("title"))
+        ch = model.channel(chc["name"], obs, blind=chc.get("blind"), title=chc.get("title"))
         windows[chc["name"]] = (win["lo"], win["hi"], o.get("title") or o["name"])
         yields = info["channels"][chc["name"]] = {"window": [win["lo"], win["hi"]], "bin_width": win["bin_width"],
                                                   "yields": {}}
@@ -842,7 +1069,7 @@ def make_model(config, **overrides):
                 variations[v["name"]] = (up, down, v.get("mode", "shape"))
             shape = mc.Template(nominal, variations=variations) if variations else nominal
             try:
-                ch.add(pname, shape, signal=sname in signals, title=_title(cfg, sname))
+                ch.add(pname, shape, signal=sname in signals, title=_title(cfg, sname), color=_sample(cfg, sname).get("color"))
             except (mc.ModelError, ValueError) as e:
                 raise ConfigError(f"channel '{chc['name']}' process '{pname}': {e}") from None
             overview.append(dict(channel=chc["name"], process=pname, signal=sname in signals, title=_title(cfg, sname) or pname,
@@ -854,22 +1081,31 @@ def make_model(config, **overrides):
         if not any(_matches(pn, r["processes"]) for pn in present):
             continue            # every process it names is disabled
         model.rate_param(r["name"], _sel(r["processes"]), channels=_sel(r.get("channels", "*")),
-                         init=r.get("init", 1.), range=tuple(r.get("range", (0., 10.))))
+                         init=r.get("init", 1.), range=tuple(r.get("range", (0., 10.))), frozen=r.get("frozen", False))
     if SCALE_PARAMETER not in {r["name"] for r in cfg.get("rate_params", [])}:
-        # the exposure scale of the livetime_scan task: every process, frozen at 1 by every task (a declared rate_param of
-        # that name replaces it)
-        model.rate_param(SCALE_PARAMETER, "*", init=1., range=(0., 100.))
+        # the exposure scale of the livetime_scan task: every process, frozen at 1 by every task and in the card (a declared
+        # rate_param of that name replaces it)
+        model.rate_param(SCALE_PARAMETER, "*", init=1., range=(0., 100.), frozen=True)
         info["auto_rate_params"] = [SCALE_PARAMETER]
+    sp = cfg.get("scale_params")
+    if sp is not None:
+        # one scale_<process> per process of the model (sorted), as the assumption scans set them with --setParameters
+        for pname in sorted(present):
+            if _matches(pname, sp.get("processes", "*")):
+                model.rate_param(f"scale_{pname}", pname, init=sp.get("init", 1.), range=tuple(sp.get("range", (0., 100.))),
+                                 frozen=sp.get("frozen", True))
     u = cfg.get("uncertainties", {})
     for x in u.get("lnN", []):
         if not any(_matches(pn, x["processes"]) for pn in present):
             continue
         value = ov["lnN"][x["name"]] if x["name"] in ov["lnN"] else x.get("kappa", (x.get("up"), x.get("down")))
-        model.lnN(x["name"], value, processes=_sel(x["processes"]), channels=_sel(x.get("channels", "*")))
+        model.lnN(x["name"], value, processes=_sel(x["processes"]), channels=_sel(x.get("channels", "*")), group=x.get("group"))
     for x in u.get("shape_shift", []):
         model.shape_shift(x["name"], shift=x.get("shift", 0.), stretch=x.get("stretch", 0.), about=x.get("about"),
                           processes=_sel(x.get("processes", "*")), channels=_sel(x.get("channels", "*")),
                           axis=x.get("axis"))
+    for x in u.get("params", []):
+        model.param(x["name"], mean=x.get("mean", 0.), sigma=x["sigma"])
     if "unconstrained" in u:
         model.unconstrained(*_as_list(u["unconstrained"]))
     ms = ov["mc_stats"] if ov["mc_stats"] is not None else u.get("mc_stats")
@@ -877,8 +1113,16 @@ def make_model(config, **overrides):
         model.mc_stats(enabled=ms, auto=False)
     elif isinstance(ms, dict):
         model.mc_stats(**{"enabled": True, "auto": False, **ms})
+    if "groups" in cfg:
+        known = _nuisance_names(cfg, {c["name"]: c for c in cfg["channels"]})
+        for gname, pats in cfg["groups"].items():
+            members = [k for k in known if any(fnmatch.fnmatchcase(k, pat) for pat in _as_list(pats))]
+            model.group(gname, members)         # names without an effect in the card (e.g. mcstat_* with mc_stats off) are skipped
     model.overview = dict(entries=overview, windows=windows)      # read by write_overview()
-    model.figure_label = (cfg["name"], poi.get("reference", {}).get("label"))
+    fl = cfg.get("figure_label")
+    model.figure_label = tuple(fl + [None] * (2 - len(fl))) if fl else (cfg["name"], poi.get("reference", {}).get("label"))
+    if cfg["schema"] == SCHEMA:                    # schema /1 cards keep their text
+        model.header = _header(cfg, ov, info, model)
     return model, info
 
 
@@ -891,10 +1135,44 @@ def _matches(name, patterns):
     return matches(name, patterns)
 
 
-def _title(cfg, sample):
+def _sample(cfg, sample):
     for s in cfg["samples"]:
         if s["name"] == sample:
-            return s.get("title")
+            return s
+    return {}
+
+
+def _title(cfg, sample):
+    return _sample(cfg, sample).get("title")
+
+
+def _header(cfg, ov, info, model):
+    """The card header (a function of the built results, for Model.header): the automatic lines `R_mue used for signal`
+    (from poi.reference), the config's card_comments, and `Signal efficiency (<channel>)`: the signal's card rate over the
+    number of signal events at the reference, npot x rate x the sample's scale factors (only for signals normalized by
+    'ngen' without a spectrum_width). Nothing is written if none of them applies. The format is the one the analysis
+    studies read (`# R_mue used for signal: 1.000e-15`)."""
+    ref = cfg.get("poi", {}).get("reference")
+    static = ([f"R_mue used for signal: {ref['value']:.3e}"] if ref else []) + list(cfg.get("card_comments", []))
+    n_signal = {}
+    for s in cfg["samples"]:
+        n, name = s["normalization"], s["name"]
+        if s.get("signal", False) and info["enabled"].get(name) and n["method"] == "ngen" and "spectrum_width" not in n \
+                and name in info["samples"]:
+            npot = ov["npot"].get(name, n["npot"]) * ov["npot_scale"]
+            n_signal[name] = npot * ov["rate"].get(name, n["rate"]) * info["samples"][name]["normalization"]["factor"]
+    signals = {ch["name"]: [(p.get("name", p["sample"]), p["sample"]) for p in ch["processes"] if p["sample"] in n_signal]
+               for ch in cfg["channels"]}
+
+    def header(results):
+        lines = list(static)
+        for ch, procs in signals.items():
+            for pname, sname in procs:
+                if ch in results and pname in results[ch].card_rates:
+                    label = ch if len(procs) == 1 else f"{ch}/{pname}"
+                    lines.append(f"Signal efficiency ({label}): {results[ch].card_rates[pname] / n_signal[sname]:.3e}")
+        return (["Combine model written by mu2estat.config_builder"] + lines) if lines else []
+    return header
 
 
 def _flat(overrides):

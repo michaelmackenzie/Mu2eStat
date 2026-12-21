@@ -18,21 +18,30 @@ The same `config=...` and override parameters work through the MCP server and th
 In Python: `config_builder.make_model(cfg, **overrides)` returns `(Model, info)`; `build(outdir, config=..., **overrides)`
 writes the model plus `config_builder.json` (expected window yields per channel and process, per-file weights, overrides).
 
-## Schema (`"schema": "mu2estat.config_builder/1"`)
+## Schema (`"schema": "mu2estat.config_builder/2"`)
 
 Unknown keys are errors that name the key path (`channels[sr].observable.lowedge: unknown key`); all problems are listed.
+`/2` is `/1` plus the keys marked **/2** below; a `/1` config is still accepted and builds as before, and using a `/2` key in
+it is an error (`requires schema 'mu2estat.config_builder/2'`). The one change to a `/1` card is the line
+`nuisance edit freeze yieldScale` (the automatic `yieldScale` is now frozen in the card; every task froze it already).
 
 | key | meaning |
 | --- | --- |
 | `name` | model name |
 | `inputs_param`, `allow_unused_inputs` | optional: name of the builder parameter that carries the step's input files (default `hist_files`); `true` to accept input files no sample uses |
 | `hist_dir` | optional directory prepended to relative file names (override `hist_dir`); absolute paths and URLs are used as is |
-| `poi` | `{"range": [lo, hi], "reference": {"value": x, "label": "..."}}`; `reference` (e.g. the BR at r=1) is only recorded in `config_builder.json` |
-| `samples[]` | `name`, `files` (list, summed) or `input` (pattern on the step's input files, see below), `signal` (default false), `enabled` (default true), `scale` (default 1), `title`, `files_mode`, `normalization` |
-| `channels[]` | `name`, `hist` (path inside `Ana/Hist`, e.g. `trk_40/obs`), `observable` `{name, lo, hi, bin_width, title}`, `processes`, `fixed_window`, `title` |
+| `poi` | `{"range": [lo, hi], "reference": {"value": x, "label": "..."}}`; `reference` (e.g. the BR at r=1) is recorded in `config_builder.json` and, in `/2`, written to the card header (see "Card header") |
+| `workspace` | **/2** `true`: write template-only channels as RooWorkspaces too (`Model(workspace=True)`), so any model of the same channels can generate data for another (default false) |
+| `figure_label` | **/2** `[left, right]`: the header of the model figures (strings or `null`); default: the model name and `poi.reference.label` |
+| `card_comments` | **/2** list of one-line strings written as `# ...` lines in the card header (see "Card header") |
+| `groups` | **/2** `{group name: pattern or list of patterns}` over nuisance names (lnN, shape_shift, variation and param names, and `mcstat_<channel>_<process>`); a pattern that matches nothing is an error. Written as `<group> group = ...` for the members that are in the card |
+| `scale_params` | **/2** `{"processes": "*" (patterns, default `*`), "init": 1, "range": [0, 100], "frozen": true}`: one rate parameter `scale_<process>` per process of the model (sorted by name, only that process), for assumption scans (`--setParameters scale_dio=0.5`). A `rate_params` entry of the same name is an error |
+| `samples[]` | `name`, `files` (list, summed) or `input` (pattern on the step's input files, see below), `signal` (default false), `enabled` (default true), `scale` (default 1), `title`, `color` (**/2**: a ROOT colour index or `"#rrggbb"`, for the figures), `files_mode`, `normalization` |
+| `channels[]` | `name`, `hist` (path inside `Ana/Hist`, e.g. `trk_40/obs`), `observable` `{name, lo, hi, bin_width, title}`, `processes`, `fixed_window`, `title`, `blind` (**/2**: `[lo, hi]`, the window excluded from envelope fits and marked on figures; it does **not** blind Combine: use the `limits` task's `data=blind` for that) |
 | `channels[].processes[]` | `sample`, `name` (default: the sample name), `hist` (overrides the channel's), `variations` |
-| `rate_params[]` | `name`, `processes`, `channels` (default `*`), `init`, `range`: a free factor shared by the matching processes of several channels (a control-region constraint). The builder also adds `yieldScale` (all processes and channels, init 1, range 0-100) unless a rate_param of that name is declared (yours is kept): every task freezes it at 1, and `livetime_scan` scans it. Recorded in `config_builder.json` as `auto_rate_params` |
-| `uncertainties.lnN[]` | `name`, `kappa` or `up`+`down`, `processes`, `channels` |
+| `rate_params[]` | `name`, `processes`, `channels` (default `*`), `init`, `range`, `frozen` (**/2**: also write `nuisance edit freeze <name>` as the last card lines): a free factor shared by the matching processes of several channels (a control-region constraint). The builder also adds `yieldScale` (all processes and channels, init 1, range 0-100) unless a rate_param of that name is declared (yours is kept): it is frozen in the card and by every task at 1, and `livetime_scan` scans it. Recorded in `config_builder.json` as `auto_rate_params` |
+| `uncertainties.lnN[]` | `name`, `kappa` or `up`+`down`, `processes`, `channels`, `group` (**/2**: the nuisance group the lnN belongs to) |
+| `uncertainties.params[]` | **/2** `name`, `sigma`, `mean` (default 0): a Gaussian constraint on a parameter of a fitted PDF (`Model.param`; written only if a PDF of the model has that parameter) |
 | `uncertainties.shape_shift[]` | `name`, `shift`, `stretch`, `about`, `processes`, `channels`, `axis` (as `Model.shape_shift`) |
 | `uncertainties.unconstrained` | list of nuisance names given a flat prior |
 | `uncertainties.mc_stats` | `true`/`false` or `{enabled, auto, threshold, min_rel}`; absent = the `Model` default (log-normal per process, autoMCStats off) |
@@ -43,6 +52,25 @@ Unknown keys are errors that name the key path (`channels[sr].observable.lowedge
 - `{"method": "livetime", "exposure": seconds}`: weight = `exposure / simulated cosmic livetime` (`live_ok` must be 1).
 - `{"method": "expected", "events": N}`: the full dataset's expected events; histograms scale by `N / events seen`. Use it only
   when you state the number explicitly (one file).
+- **/2** `{"method": "weight", "weight": w}`: every event has the weight `w` (nothing is read from the Norm tree).
+
+**/2, explicit numbers for Norm trees without counts** (files made before the subrun counts existed have `ngen_ok = live_ok = 0`;
+nothing is estimated, so the config states the numbers):
+
+- `ngen` (method `ngen`): N(generated) of the dataset, replacing the Norm tree's. `generated_livetime` (method `livetime`): the
+  generated cosmic livetime in seconds.
+- `events` (methods `ngen`, `livetime`, `weight`): events in the full dataset. The histograms are multiplied by the completeness
+  `events / events seen` (the Norm tree's `nseen`, summed over the files), as `expected` does. For `ngen`/`livetime` it needs the
+  explicit `ngen`/`generated_livetime` (with the tree's own count the builder already corrects for events not processed).
+- `spectrum_width` (method `ngen`): a factor multiplying the weight, e.g. `E_max - E_min` of a sample generated flat in energy
+  and weighted by a spectrum density.
+- Precedence rule: **a stated count is never silently overridden by the Norm tree, nor the tree by the config.** If the tree has
+  a usable count (`ngen_ok` / `live_ok`) for every file, its sum must agree with the stated number to 1e-6 relative, otherwise the
+  build fails naming both numbers; if the tree has none, the stated number is used. The stated number is the total of all the
+  sample's files (`files_mode` must be `pooled`, or there is one file); overrides (`ngen.<s>` ...) are held to the same rule.
+- Weight = `npot * npot_scale * rate * spectrum_width / ngen * completeness` (times the sample's `scale`, and `signal_scale` for
+  signals); `livetime`: `exposure / generated_livetime * completeness`; `weight`: `weight * completeness`. The numbers used and
+  their source (`config` / `norm tree`) are recorded per sample in `config_builder.json` (`samples.<s>.normalization`).
 
 `files_mode`: `pooled` (default for `ngen`: the files are chunks of one dataset, N(gen) is summed) or `parts` (default
 for `livetime`: each file is its own part, e.g. the target/outside split cosmics, each normalized to the exposure with its own
@@ -51,6 +79,8 @@ livetime). The sample's `scale` (and `signal_scale`/`livetime_scale`) multiplies
 **Variations** (`processes[].variations[]`) become shape nuisances of that process: `{"name": n, "systematic": "Scale",
 "set": 40}` reads the Mu2eEvtAna `sys_<set>` histograms by systematic name, or `{"name": n, "up": "sys_40/obs_1",
 "down": "sys_40/obs_2"}` names the histograms (relative to `Ana/Hist`). Both are normalized like the nominal histogram.
+`mode` (default `shape`) is `shape` (shape and rate change), `shape_only` (the variations are normalized to the nominal rate) or
+`rate` (only the integral changes, an asymmetric log-normal); any other value is a validation error.
 
 **Observables**: channels with different range or binning need different observable names (`p_sr`, `p_cr`); the
 validator checks this. The histogram in the file may be finer and wider than the window; its bin width must divide the
@@ -62,6 +92,10 @@ window.
 | --- | --- |
 | `scale.<sample>=x` | multiplies that sample only (`scale.cosmics=1.2`: +20% cosmics per unit live time) |
 | `exposure.<sample>`, `npot.<sample>`, `rate.<sample>`, `expected.<sample>` | replace the config number (only for samples with that method) |
+| `ngen.<sample>`, `generated_livetime.<sample>`, `events.<sample>`, `weight.<sample>`, `spectrum_width.<sample>` | **/2** the same for the explicit numbers (`ngen`/`spectrum_width`: method `ngen`; `generated_livetime`: `livetime`; `weight`: `weight`; `events`: `ngen`, `livetime` or `weight`). `ngen.<s>` also makes a sample explicit that the config did not state |
+| `npot_scale` | **/2** multiplies the POT of every `ngen` sample (e.g. 1BB to 2BB exposure with the same inputs); not the `livetime`, `weight` or `expected` samples |
+| `poi_lo`, `poi_hi` | the signal-strength range (replace `poi.range`) |
+| `workspace=0/1` | write template channels as workspaces |
 | `lnN.<name>=kappa` | replaces a symmetric or asymmetric lnN with this kappa |
 | `enable.<sample>=0/1` | switch a sample (and its lnN/rate-param entries) off or on; a new background is added to the config with `"enabled": false` |
 | `window_lo`, `window_hi`, `bin_width` | window of every channel except `"fixed_window": true` ones; `window_lo.<channel>` etc. always applies to that channel |
@@ -72,6 +106,25 @@ window.
 | `hist_files` (or the name in `inputs_param`), `inputs_param`, `allow_unused_inputs=0/1` | the step's input files (comma-separated), their parameter name, and the unused-inputs switch; see below |
 
 An unknown sample, channel, uncertainty name or override key is an error.
+
+## Card header (schema /2)
+
+For a `/2` config every card (`combined.txt` and `<channel>.txt`) starts with comment lines, in the format the analysis studies
+read; nothing is written if none applies (a `/1` config never gets a header):
+
+```text
+# Combine model written by mu2estat.config_builder
+# R_mue used for signal: 1.000e-15            <- poi.reference.value
+# N(POT): 7.284e+18                           <- card_comments, verbatim, in order
+# Signal efficiency (set_40): 1.066e-01       <- per channel with a signal normalized by `ngen`
+# Combine model 'name' written by mu2ecombine; paths are relative to this file
+```
+
+`Signal efficiency` is the signal's card rate divided by `npot * rate` of its normalization (times `npot_scale`, `scale` and
+`signal_scale`): with the reference branching fraction folded into `rate`, that is the number of signal events at r = 1, so the
+line is the efficiency in the channel window. It is omitted for signals normalized any other way or with a `spectrum_width`;
+with several signal processes in a channel the label is `<channel>/<process>`. (`# Shape fit range` lines will follow with the
+fitted-shape keys.) `Model.header` in mu2ecombine takes a list of lines or a function of the built results.
 
 ## Figures and warnings
 
