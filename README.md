@@ -21,8 +21,18 @@ export PYTHONPATH=<this repository>:$PYTHONPATH      # or pip install -e .
 python -m mu2estat env                               # checks Combine, the library and ROOT
 ```
 
-`mu2ecombine.mu2e_physics` (used by analysis builders, not by the toy ones) reads the constants of Mu2eEvtAna's `plotter/physics/Mu2ePhysics.C`:
-clone Mu2eEvtAna next to this repository, or set `MU2EEVTANA_DIR` (a clone) or `MU2E_PHYSICS_HEADER` (the file).
+`mu2ecombine.mu2e_physics` (used by analysis builders, not by the toy ones) reads the constants of Mu2eEvtAna's
+`plotter/physics/Mu2ePhysics.C`, so such builders need a Mu2eEvtAna clone **next to this repository** (a sibling directory
+named `Mu2eEvtAna`), or `MU2EEVTANA_DIR` (a clone) or `MU2E_PHYSICS_HEADER` (the file itself) set. The first file that exists
+wins, in this order (`mu2ecombine.physics.header_candidates()` lists them; the error message names them all):
+
+1. `$MU2E_PHYSICS_HEADER`
+2. `$MU2EEVTANA_DIR/plotter/physics/Mu2ePhysics.C`
+3. `<parent of this repository>/plotter/physics/Mu2ePhysics.C` (the layout from when this package lived inside Mu2eEvtAna)
+4. `<parent of this repository>/Mu2eEvtAna/plotter/physics/Mu2ePhysics.C` (a sibling clone)
+
+The toy builder and the tasks do not need it. How samples are normalized from the Norm tree of an ntuple
+(`Sample.from_ngen`, `Sample.from_livetime`) is described in [docs/mu2ecombine.md](docs/mu2ecombine.md).
 
 ## Quick start
 
