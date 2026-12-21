@@ -8,7 +8,7 @@ physics values**, and a missing N(generated) or livetime is an error (nothing is
 ```bash
 python -m mu2estat.config_builder --validate cfg.json scale.cosmics=1.2       # schema + overrides, no ROOT files needed
 python -m mu2estat build --builder mu2estat.config_builder --out out/model \
-    --build-param config=cfg.json --build-param hist_dir=/path/to/hists --build-param scale.cosmics=1.2
+    --param config=cfg.json --param hist_dir=/path/to/hists --param scale.cosmics=1.2
 python -m mu2estat run limits --builder mu2estat.config_builder --out out/lim \
     --build-param config=cfg.json --build-param enable.rpc=1
 ```
