@@ -13,10 +13,16 @@ numbers into a config, so the model can be built, varied and shared without that
 bytecode is written there). Run it in the Combine environment, with Mu2eEvtAna's Mu2ePhysics.C reachable
 ($MU2EEVTANA_DIR; the numbers come from it through samples.py).
 
-Treatment so far: every process is a plain histogram template (`trk_<set>/obs`), as build_model.py does with
-FIT_PDF_TYPE=hist FIT_TAIL_MODEL=none. Per-component shape models (fits, the DIO tail, the sparse fallback, RMC functions)
-are added in `component_shape()`, the one place that decides them. One config per model flavour: there are no variants;
-`--rmc-free` gives the flavour with a floating RMC rate (rmcNorm).
+Shapes: the per-component choices of build_model.py (FIT_PDF_TYPE auto) are written as explicit `shape` blocks by
+`component_shape()`, the one place that decides them, using build_model.py's own functions (analytic_pdf, shape_fit_range,
+the shape sets, UNCUT_SHAPE_SETS): the signal and DIO are templates, the other components binned fits (Chebychev for
+cosmic/RPC/pbar with the sparse-MC uniform fallback, endpoint / exp_poly for the RMC, the mu- --> e- RMC fit from 98 MeV/c),
+the cosmic shape also uses the CRV-tagged set + 1000. `--functions` (unbinned fits, signal DSCB) and `--rmc-power` /
+`--rmc-endpoint` (the spectrum variations and their priors) are exported too. Not yet: the DIO tail convolution and the
+rate from the control regions (next step), control regions, the envelope. FIT_* environment variables that build_model.py
+reads (FIT_SHAPE_RANGE_<COMP>, FIT_SHAPE_SETS_<COMP>, FIT_RMC_SHAPE, ...) are honoured the same way, so a variant of the
+analysis model can be exported. One config per model flavour: there are no variants; `--rmc-free` gives the flavour with a
+floating RMC rate (rmcNorm).
 """
 
 import argparse
@@ -63,10 +69,63 @@ def load_analysis(analysis_dir):
     return samples, build_model
 
 
-def component_shape(comp, process, region, info):
-    """The shape treatment of one process: None (a plain histogram template, `trk_<set>/obs`), or the config keys that
-    go into the process entry. Templates only for now."""
-    return None
+def _hist_shape(hists):
+    shape = {"model": "template", "hists": hists}
+    if len(hists) > 1:
+        shape["combine"] = "sum"
+    return shape
+
+
+def component_shape(bm, comp, process, region, functions=False, rmc_power="off", rmc_endpoint="off"):
+    """The shape treatment of one process as config keys ({"shape": {...}, "variations": [...]}), following build_model.py
+    (`_component_shape`, FIT_PDF_TYPE auto): None for a plain template of `trk_<set>/obs`."""
+    sel = region.selection
+    binned = not functions
+    key = f"trk_{sel}/obs"
+    shape_sets = bm.env_sets("SHAPE_SETS", comp)
+    shape_range, explicit = bm.shape_fit_range(process, region, comp)
+    hists = [f"trk_{s}/obs" for s in shape_sets] if shape_sets else None
+    if shape_range is not None and shape_range[0] < region.xmin and not shape_sets and region.base in bm.UNCUT_SHAPE_SETS:
+        shape_sets = [bm.UNCUT_SHAPE_SETS[region.base] + (sel - region.base)]
+        hists = [f"trk_{s}/obs" for s in shape_sets]
+    out = {}
+    if comp == "cosmic":
+        control = bm.env_sets("CONTROL_SETS", comp) or ([] if region.crv_inverted else [sel + bm.CRV_INVERTED])
+        hists = (hists or [key]) + [f"trk_{s}/obs" for s in control]
+        if control:    # no simulated cosmic passes the veto: the rate comes from the CRV-tagged region (as build_model.py)
+            out["rate_fallback"] = {"hists": [f"trk_{s}/obs" for s in control],
+                                    "divide_by": bm.COSMIC_CR_RATIO[region.negative_tracks]}
+    spectrum = [n for n, treatment in (("RMCPower", rmc_power), ("RMCEndpoint", rmc_endpoint)) if treatment != "off"]
+    if spectrum and comp in bm.RMC_POWER_SAMPLES[process]:
+        sets = shape_sets or [sel]
+        out["variations"] = [{"name": n, "systematic": n, "sets": sets, "mode": "shape_only"} for n in spectrum]
+    shape = {}
+    if comp == "signal":
+        if not functions:
+            return dict(out, **({"shape": _hist_shape(hists)} if hists else {})) or None
+        shape = {"model": "fit", "function": "dscb", "binned": False,
+                 "fit_range": list(shape_range or (region.xmin, min(region.xmax, bm.SIGNAL_FIT_MAX[process])))}
+    elif comp == "dio":
+        return dict(out, **({"shape": _hist_shape(hists)} if hists else {})) or None
+    else:
+        function = bm.analytic_pdf(process, comp, region, None, f"{comp}_shape", shape_range[0] if shape_range else None)
+        if function is None:
+            return out or None
+        name, order, params = (*function, None) if len(function) == 2 else function
+        shape = {"model": "fit", "function": name, "order": order, "binned": binned}
+        if params:
+            shape["params"] = {k: list(v) if isinstance(v, tuple) else v for k, v in params.items()}
+        if shape_range is not None:
+            shape["fit_range"] = list(shape_range)
+            if not explicit:
+                shape["fit_range_note"] = "default"
+        if not comp.startswith("rmc"):
+            shape["sparse_fallback"] = {"min_filled_fraction": bm.SPARSE_FRACTION, "model": "uniform"}
+    if hists:
+        shape["hists"] = hists
+        if len(hists) > 1:
+            shape["combine"] = "sum"     # as build_model.py: the histograms are added
+    return dict(out, shape=shape)
 
 
 def _round(x):
@@ -88,7 +147,7 @@ def sample_entry(name, info, exposure, mode):
 
 
 def export(analysis_dir, process, selections, rmc_free=False, exposure_name="run1a", two_bb=False, reference=None,
-           name=None, hist_dir=HIST_DIR):
+           name=None, hist_dir=HIST_DIR, functions=False, rmc_power="off", rmc_endpoint="off"):
     """The config (a dict) of the model `build_model.py -p <process> -s "<selections>" [--rmc-free]` builds."""
     samples, bm = load_analysis(analysis_dir)
     exposure = samples.Exposure(exposure_name, two_bb)
@@ -113,7 +172,7 @@ def export(analysis_dir, process, selections, rmc_free=False, exposure_name="run
             if comp == "signal":
                 s["signal"] = True
             entry = {"sample": comp}
-            entry.update(component_shape(comp, process, region, info) or {})
+            entry.update(component_shape(bm, comp, process, region, functions, rmc_power, rmc_endpoint) or {})
             procs.append(entry)
             present.append(comp)
         ch = {"name": bm.channel_name(region), "hist": f"trk_{sel}/obs",
@@ -136,7 +195,7 @@ def export(analysis_dir, process, selections, rmc_free=False, exposure_name="run
     cfg = {
         "schema": SCHEMA, "name": name,
         "description": f"Run 1A {process} model, selection set(s) {' '.join(map(str, selections))}"
-                       f"{', floating RMC rate (rmcNorm)' if rmc_free else ''}; every process a histogram template. Written by "
+                       f"{', floating RMC rate (rmcNorm)' if rmc_free else ''}; the shapes of build_model.py (DIO tail: not yet). Written by "
                        "export_config.py from the analysis' samples.py and build_model.py: edit the numbers or regenerate.",
         "hist_dir": hist_dir,
         "workspace": True,
@@ -151,6 +210,9 @@ def export(analysis_dir, process, selections, rmc_free=False, exposure_name="run
         "groups": {"mcstat": "mcstat_*"},
         "uncertainties": {"lnN": lnN, "mc_stats": False},
     }
+    if "free" in (rmc_power, rmc_endpoint):
+        cfg["uncertainties"]["unconstrained"] = [n for n, m in (("RMCPower", rmc_power), ("RMCEndpoint", rmc_endpoint))
+                                                 if m == "free"]
     return cfg
 
 
@@ -175,6 +237,11 @@ def main(argv=None):
     p.add_argument("-p", "--process", choices=("mumem", "mumep"), default="mumem")
     p.add_argument("-s", "--selections", default="20", help="selection sets, space separated (one channel each)")
     p.add_argument("--rmc-free", action="store_true", help="floating RMC rate (rmcNorm) instead of the rmcN uncertainty")
+    p.add_argument("--functions", action="store_true", help="unbinned fits and a DSCB signal (build_model.py --functions)")
+    p.add_argument("--rmc-power", choices=("off", "constrained", "free"), default="off",
+                   help="RMCPower spectrum variations of the 0n RMC and their prior (build_model.py default: off without a "
+                        "charge-inverted region)")
+    p.add_argument("--rmc-endpoint", choices=("off", "constrained", "free"), default="off")
     p.add_argument("--exposure", default="run1a", choices=("run1a", "run2"))
     p.add_argument("--2bb", dest="two_bb", action="store_true", help="the 2BB duty cycle and POT rate and the .m2 inputs")
     p.add_argument("--reference", type=float, help="branching fraction at r = 1 (default: the analysis')")
@@ -183,7 +250,8 @@ def main(argv=None):
     p.add_argument("--all", action="store_true", help="write the example models (mumem_75, mumep_40, mumep_40_rmcfree) to -o <dir>")
     p.add_argument("-o", "--output", required=True, help="output file (a directory with --all)")
     args = p.parse_args(argv)
-    common = dict(exposure_name=args.exposure, two_bb=args.two_bb, reference=args.reference, hist_dir=args.hist_dir)
+    common = dict(exposure_name=args.exposure, two_bb=args.two_bb, reference=args.reference, hist_dir=args.hist_dir,
+                  functions=args.functions, rmc_power=args.rmc_power, rmc_endpoint=args.rmc_endpoint)
     if args.all:
         os.makedirs(args.output, exist_ok=True)
         for name, kw in EXAMPLES:

@@ -1,7 +1,7 @@
 {
  "schema": "mu2estat.config_builder/2",
  "name": "mumem_75",
- "description": "Run 1A mumem model, selection set(s) 75; every process a histogram template. Written by export_config.py from the analysis' samples.py and build_model.py: edit the numbers or regenerate.",
+ "description": "Run 1A mumem model, selection set(s) 75; the shapes of build_model.py (DIO tail: not yet). Written by export_config.py from the analysis' samples.py and build_model.py: edit the numbers or regenerate.",
  "hist_dir": "$CONVANA_HIST_PATH",
  "workspace": true,
  "poi": {
@@ -156,19 +156,88 @@
      "sample": "dio"
     },
     {
-     "sample": "cosmic"
+     "sample": "cosmic",
+     "rate_fallback": {
+      "hists": [
+       "trk_1075/obs"
+      ],
+      "divide_by": 754.0
+     },
+     "shape": {
+      "model": "fit",
+      "function": "chebychev",
+      "order": 2,
+      "binned": true,
+      "sparse_fallback": {
+       "min_filled_fraction": 0.75,
+       "model": "uniform"
+      },
+      "hists": [
+       "trk_75/obs",
+       "trk_1075/obs"
+      ],
+      "combine": "sum"
+     }
     },
     {
-     "sample": "rpc_ext"
+     "sample": "rpc_ext",
+     "shape": {
+      "model": "fit",
+      "function": "chebychev",
+      "order": 1,
+      "binned": true,
+      "sparse_fallback": {
+       "min_filled_fraction": 0.75,
+       "model": "uniform"
+      }
+     }
     },
     {
-     "sample": "rpc_int"
+     "sample": "rpc_int",
+     "shape": {
+      "model": "fit",
+      "function": "chebychev",
+      "order": 2,
+      "binned": true,
+      "sparse_fallback": {
+       "min_filled_fraction": 0.75,
+       "model": "uniform"
+      }
+     }
     },
     {
-     "sample": "pbar"
+     "sample": "pbar",
+     "shape": {
+      "model": "fit",
+      "function": "chebychev",
+      "order": 1,
+      "binned": true,
+      "sparse_fallback": {
+       "min_filled_fraction": 0.75,
+       "model": "uniform"
+      }
+     }
     },
     {
-     "sample": "rmc_ext"
+     "sample": "rmc_ext",
+     "shape": {
+      "model": "fit",
+      "function": "endpoint",
+      "order": 0,
+      "binned": true,
+      "params": {
+       "e0": [
+        102.0,
+        100.0,
+        120.0
+       ]
+      },
+      "fit_range": [
+       98.0,
+       110.0
+      ],
+      "fit_range_note": "default"
+     }
     }
    ],
    "blind": [

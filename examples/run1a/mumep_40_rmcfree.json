@@ -1,7 +1,7 @@
 {
  "schema": "mu2estat.config_builder/2",
  "name": "mumep_40_rmcfree",
- "description": "Run 1A mumep model, selection set(s) 40, floating RMC rate (rmcNorm); every process a histogram template. Written by export_config.py from the analysis' samples.py and build_model.py: edit the numbers or regenerate.",
+ "description": "Run 1A mumep model, selection set(s) 40, floating RMC rate (rmcNorm); the shapes of build_model.py (DIO tail: not yet). Written by export_config.py from the analysis' samples.py and build_model.py: edit the numbers or regenerate.",
  "hist_dir": "$CONVANA_HIST_PATH",
  "workspace": true,
  "poi": {
@@ -185,28 +185,103 @@
      "sample": "signal"
     },
     {
-     "sample": "cosmic"
+     "sample": "cosmic",
+     "rate_fallback": {
+      "hists": [
+       "trk_1040/obs"
+      ],
+      "divide_by": 471.0
+     },
+     "shape": {
+      "model": "fit",
+      "function": "chebychev",
+      "order": 2,
+      "binned": true,
+      "sparse_fallback": {
+       "min_filled_fraction": 0.75,
+       "model": "uniform"
+      },
+      "hists": [
+       "trk_40/obs",
+       "trk_1040/obs"
+      ],
+      "combine": "sum"
+     }
     },
     {
-     "sample": "rpc_ext"
+     "sample": "rpc_ext",
+     "shape": {
+      "model": "fit",
+      "function": "chebychev",
+      "order": 1,
+      "binned": true,
+      "sparse_fallback": {
+       "min_filled_fraction": 0.75,
+       "model": "uniform"
+      }
+     }
     },
     {
-     "sample": "rpc_int"
+     "sample": "rpc_int",
+     "shape": {
+      "model": "fit",
+      "function": "chebychev",
+      "order": 2,
+      "binned": true,
+      "sparse_fallback": {
+       "min_filled_fraction": 0.75,
+       "model": "uniform"
+      }
+     }
     },
     {
-     "sample": "pbar"
+     "sample": "pbar",
+     "shape": {
+      "model": "fit",
+      "function": "chebychev",
+      "order": 1,
+      "binned": true,
+      "sparse_fallback": {
+       "min_filled_fraction": 0.75,
+       "model": "uniform"
+      }
+     }
     },
     {
-     "sample": "rmc_ext_0n"
+     "sample": "rmc_ext_0n",
+     "shape": {
+      "model": "fit",
+      "function": "endpoint",
+      "order": 1,
+      "binned": true
+     }
     },
     {
-     "sample": "rmc_ext_1n"
+     "sample": "rmc_ext_1n",
+     "shape": {
+      "model": "fit",
+      "function": "exp_poly",
+      "order": 2,
+      "binned": true
+     }
     },
     {
-     "sample": "rmc_int_0n"
+     "sample": "rmc_int_0n",
+     "shape": {
+      "model": "fit",
+      "function": "endpoint",
+      "order": 1,
+      "binned": true
+     }
     },
     {
-     "sample": "rmc_int_1n"
+     "sample": "rmc_int_1n",
+     "shape": {
+      "model": "fit",
+      "function": "exp_poly",
+      "order": 2,
+      "binned": true
+     }
     }
    ],
    "blind": [

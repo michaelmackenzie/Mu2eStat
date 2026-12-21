@@ -86,6 +86,69 @@ livetime). The sample's `scale` (and `signal_scale`/`livetime_scale`) multiplies
 validator checks this. The histogram in the file may be finer and wider than the window; its bin width must divide the
 window.
 
+## Shapes and rates per process (schema /2)
+
+By default a process is a template of the channel histogram: the bin contents are the rate and the shape. Two optional
+keys of a process change that, using only mechanisms of `mu2ecombine` (`Template(shape=...)`, `Fit`, `Uniform`):
+
+```json
+{"sample": "cosmics",
+ "shape": {"model": "fit", "function": "chebychev", "order": 1, "binned": true,
+           "hists": ["trk_9175/obs"], "fit_range": [95, 110], "fit_range_note": "default",
+           "sparse_fallback": {"min_filled_fraction": 0.75, "model": "uniform"}},
+ "rate": {"from": ["trk_9175/obs"], "scale": 0.0013},
+ "rate_fallback": {"hists": ["trk_1075/obs"], "divide_by": 754.0}}
+```
+
+**`shape`** (the shape source and treatment; the rate stays that of the process histogram unless `rate` says otherwise):
+
+| key | meaning |
+| --- | --- |
+| `model` | `template` (default; the histogram is the shape), `fit` (a fitted `function`), `uniform` |
+| `hists` | histograms (paths relative to `Ana/Hist`, like `hist`) the shape is taken from, instead of the process histogram; each is rebinned and cut to the window (template) or to the fit range (fit); it is an error if its bins do not nest in the window |
+| `combine`, `weights` | required with more than one histogram: `sum` (raw sum, only if stated), `unit` (each histogram is normalized to unit area before the sum) or `weights` (the listed `weights`, one per histogram, applied before the sum) |
+| `function`, `order`, `params` | (`fit`) one of `gauss`, `cb`, `dscb`, `landau_cb`, `exponential`, `power`, `chebychev`, `bernstein`, `exp_poly`, `endpoint`; `order` for the polynomial-like functions; `params` `{name: [init, lo, hi]}` or `{name: value}` to replace the start values and ranges |
+| `binned` | binned (default) or unbinned fit |
+| `fit_range` | `[lo, hi]` fit range; it may extend beyond the channel window (not for `chebychev`/`bernstein`), and then the shape histograms must have entries there: **the build fails, it never silently falls back to the window**. `fit_range_note` (e.g. `"default"`) is appended to the card's `# Shape fit range` line |
+| `sparse_fallback` | `{min_filled_fraction, model}`: if fewer of the window bins of the process histogram have entries, `model` (`uniform`) replaces the fit |
+
+Variations of a process work with every shape model: a template gets them as `Template` variations, a binned fit refits the
+shifted histograms, an unbinned fit shifts the parameters. A variation may list several sets (`"sets": [...]`, exactly one of
+`set` / `sets`); the histograms of the sets are summed. `prior.<nuisance>=off|constrained|free` switches a nuisance off, or makes
+it a constrained or a free parameter.
+
+### Control regions
+
+A low-rate process in the signal region with a high-rate control region can take what it needs from the control region:
+
+1. **Shape from a control region, rate from the SR**: `shape.hists` = the control-region histogram(s), for `template` and
+   `fit` alike. The rate is the process histogram's window integral and its MC uncertainty is the SR's.
+2. **Shape from SR and CR together**: `shape.hists` = `[SR, CR, ...]` with `combine` `unit` (each normalized to unit area, so
+   the high-rate region does not simply outweigh the other), `weights` or `sum`. *Combining assumes that the histograms have
+   the same shape* (the control region only differs by selection or statistics); check it before you rely on it.
+3. **Rate from a control region scaled to the SR**: `rate: {"from": [paths], "window": [lo, hi], "scale": x}` sets the rate to
+   `x` times the integral of the `from` histograms over `window` (default: the channel window); the bins follow the
+   control region. Instead of `scale`, `"scale_from": {"numerator": h_SR, "denominator": h_CR, "window": [lo, hi], "lnN":
+   name}` measures the transfer factor `x` as the ratio of two (looser, higher-statistics) histograms. The MC uncertainty of
+   the process is then that of the *control-region* histograms (the SR's single event no longer counts), and the factor's
+   relative uncertainty is added in quadrature, or becomes the log-normal `name` if `lnN` is given. The measured factor,
+   its uncertainty and both integrals are recorded in `config_builder.json`. `rate` and `rate_fallback` are mutually exclusive.
+
+**`rate_fallback`** `{"hists": [...], "divide_by": x}`: only if the process histogram has no events in the window, the rate is
+the summed integral of `hists` divided by `x` (the cosmic CRV-tagged/vetoed ratio of the Run 1A analysis); a template is then
+built as a `uniform` shape with that rate. With events in the window nothing changes.
+
+Overrides: `shape.<channel>.<process>` (model), `function.`, `order.`, `fit_range_lo.`, `fit_range_hi.`, `shape_hists.`
+(comma-separated paths), `shape_combine.` (`sum`/`unit`), `params.` (`name=init,lo,hi;name=value`), `binned.`,
+`rate_from.<channel>.<process>=0/1` (switch the `rate` block off/on) and `rate_scale.` (the explicit `scale`); each also in a
+`<head>.<process>` form for all channels, `binned` and `prior.<nuisance>` globally. All are checked without ROOT files
+(function and parameter names, ranges, combination rules) and listed by `describe-config`.
+
+The treatment actually applied is recorded per channel and process in `config_builder.json` (`channels.<ch>.treatment`: model,
+function, order, fit range, `sparse` fraction and whether the fallback was taken, `combine`, the control-region `rate` block,
+and, after the build, the fit status and chi2/ndf read back from `model.json`); the fits are drawn in `<channel>_<process>_fit`
+when figures are on.
+
 ## Overrides (flat scalars, for the CLI, MCP and Mu2eBO)
 
 | override | effect |
@@ -101,6 +164,7 @@ window.
 | `window_lo`, `window_hi`, `bin_width` | window of every channel except `"fixed_window": true` ones; `window_lo.<channel>` etc. always applies to that channel |
 | `signal_scale` | multiplies the signal samples |
 | `livetime_scale` | multiplies every livetime-normalized sample (not the `ngen` ones, signal included) |
+| `shape.<ch>.<p>`, `function.`, `order.`, `fit_range_lo.`/`fit_range_hi.`, `shape_hists.`, `shape_combine.`, `params.`, `binned`, `rate_from.`, `rate_scale.`, `prior.<nuisance>` | **/2** the shape and rate treatments of a process; see "Shapes and rates per process" |
 | `hist_dir`, `mc_stats=0/1` | as in the config |
 | `plots=0/1` | the model figures (default 1); see "Figures" |
 | `hist_files` (or the name in `inputs_param`), `inputs_param`, `allow_unused_inputs=0/1` | the step's input files (comma-separated), their parameter name, and the unused-inputs switch; see below |
@@ -123,8 +187,7 @@ read; nothing is written if none applies (a `/1` config never gets a header):
 `Signal efficiency` is the signal's card rate divided by `npot * rate` of its normalization (times `npot_scale`, `scale` and
 `signal_scale`): with the reference branching fraction folded into `rate`, that is the number of signal events at r = 1, so the
 line is the efficiency in the channel window. It is omitted for signals normalized any other way or with a `spectrum_width`;
-with several signal processes in a channel the label is `<channel>/<process>`. (`# Shape fit range` lines will follow with the
-fitted-shape keys.) `Model.header` in mu2ecombine takes a list of lines or a function of the built results.
+with several signal processes in a channel the label is `<channel>/<process>`. A fitted process adds `# Shape fit range (<channel>/<process>): lo - hi MeV/c[ (note)]` after the R_mue/card_comments lines. `Model.header` in mu2ecombine takes a list of lines or a function of the built results.
 
 ## Figures and warnings
 
@@ -218,5 +281,5 @@ numeric knobs to these keys (`params: {"scale.cosmics": "cosmics_scale"}`).
 
 Channels are 1D (one histogram path each). One process can feed several channels, but each process is one histogram per
 channel: a signal with several final-state components (e.g. a BNV signal split by decay mode) is several samples. Time or
-2D observables, fitted PDFs (`Fit`, `Pdf`, `Envelope`) and data histograms are not described by the config; use a hand-written builder
+2D observables, `Pdf`, `Envelope` and data histograms are not described by the config; use a hand-written builder
 for them (see `docs/workflow.md`).

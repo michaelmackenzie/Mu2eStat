@@ -10,10 +10,14 @@ datasets, the generated cosmic livetime, the rate uncertainties), so the models 
 | `mumep_40.json` | mu- --> e+, selection set 40, `rmcN` rate uncertainty |
 | `mumep_40_rmcfree.json` | the same with a floating RMC rate `rmcNorm` instead of `rmcN` (and the RMC dropped from `lumi`) |
 
-One file per flavour: the config has no variants. The processes are plain histogram templates (`trk_<set>/obs` of the
-Mu2eEvtAna ConvAna files), i.e. the analysis' `FIT_PDF_TYPE=hist FIT_TAIL_MODEL=none` models. The fitted shapes, the DIO tail
-and the cosmic shape from the CRV-tagged copy are not in the configs yet (`export_config.py: component_shape()` is where they
-will be decided).
+One file per flavour: the config has no variants. Each process carries the analysis' own treatment, written out by
+`export_config.py: component_shape()` from `build_model.py`'s per-process choices (`FIT_PDF_TYPE=auto`): DIO and signal are
+templates; cosmic, RPC and pbar are binned Chebychev fits with the sparse-MC fallback to a uniform shape (fewer than 75% of the
+bins filled); the RMC is an `endpoint` or `exp_poly` fit from 98 MeV/c (mu- --> e-) with a fit range beyond the window; the
+cosmic shape is the sum of the selection's histogram and its CRV-tagged copy (`trk_<set+1000>/obs`, `combine: sum`) and the
+rate falls back to the CRV-tagged yield / 754 (e-) or 471 (e+) when no simulated cosmic passes the veto. The DIO tail
+(`FIT_TAIL_MODEL`) is not exported yet (`FIT_TAIL_MODEL=none` models); the exporter also takes `--functions` (unbinned fits,
+DSCB signal) and `--rmc-power` / `--rmc-endpoint` `constrained|free` (RMC spectrum variations).
 
 ```bash
 # in the Combine environment (see AGENTS.md); MU2EEVTANA_DIR is only needed by the exporter (Mu2ePhysics.C)
@@ -39,8 +43,10 @@ python examples/run1a/export_config.py --analysis-dir <mumep_ana>/analysis/combi
 
 Run it in the Combine environment with `MU2EEVTANA_DIR` pointing to a Mu2eEvtAna clone (Mu2ePhysics.C). The checked-in files were
 made from the analysis' current `samples.py` (`REDUCED_TRACKER = True`, MDC2025 r0103 inputs); regenerate after the analysis'
-numbers change. Control regions (`-c`), the flat RMC sample, `--target` and the fits are not exported yet.
+numbers change. Control regions (`-c`), the flat RMC sample and `--target` are not exported yet.
 
-Validated against `build_model.py` (cards identical but the first comment line, workspace bins equal to 4e-16, limits equal) for
-the template models with `FIT_PDF_TYPE=hist FIT_TAIL_MODEL=none FIT_CONTROL_SETS_COSMIC=<set>`: the last setting makes the
-analysis' cosmic template use the channel's own histogram as the config does.
+Validated against `build_model.py` with its default settings but `FIT_TAIL_MODEL=none` (cards identical but the builder line,
+workspace bins equal to 3e-13 except one tail bin of the mu- --> e+ `exp_poly` RMC fit, 3e-4, an ill-conditioned fit minimum,
+fit parameters equal, limits equal). The overrides reproduce the analysis' switches: `fit_range_lo.set_75.rmc_ext=97` is
+`FIT_SHAPE_RANGE_RMC_EXT=97,110`; `function.set_75.rmc_ext=exp_poly order.set_75.rmc_ext=2 params.set_75.rmc_ext="c1=-10,-100,100;c2=-5,-100,100"`
+is `FIT_RMC_SHAPE=exp_poly2`; `prior.RMCPower=constrained` on the `--rmc-power free` config is `--rmc-power constrained`.
