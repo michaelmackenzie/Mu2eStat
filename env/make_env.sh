@@ -79,6 +79,20 @@ smoke python -c "import mu2ecombine, mu2estat, ROOT, uproot"
 smoke python -m mu2estat list
 smoke python -m mu2estat env
 
+# (c2) files for users: the setup script at the top of the prefix, examples and docs under share/mu2estat
+echo "+ install setup_mu2estat.sh, examples/, docs/, README.md into $PREFIX"
+if [ "$DRY" = 0 ]; then
+    SRC="$REPO"
+    if [ -n "$REF" ]; then   # ship the files of the tagged version, not of the working tree
+        SRC="$(mktemp -d)"; git -C "$REPO" archive "$SHA" | tar -x -C "$SRC" || { echo "FAILED: git archive $SHA" >&2; exit 1; }
+    fi
+    mkdir -p "$PREFIX/share/mu2estat" || exit 1
+    cp "$SRC/env/setup_mu2estat.sh" "$PREFIX/setup_mu2estat.sh" || exit 1
+    cp -r "$SRC/examples" "$SRC/docs" "$SRC/README.md" "$PREFIX/share/mu2estat/" || exit 1
+    find "$PREFIX/share/mu2estat" -name __pycache__ -prune -exec rm -rf {} +
+    [ "$SRC" != "$REPO" ] && rm -rf "$SRC"
+fi
+
 # (d) manifest
 echo "+ write $PREFIX/MANIFEST.txt"
 if [ "$DRY" = 0 ]; then
@@ -105,5 +119,5 @@ To publish it read-only in a shared area, as the owner:
   chmod -R a+rX,go-w "$PREFIX"            # everyone can read and run; nobody but the owner can write
   chmod -R a-w "$PREFIX"                  # optional: also remove the owner's write bit (needs chmod -R u+w to update)
   ls -ld "$PREFIX" "$PREFIX/bin/combine"  # check; test as another user: PATH=$PREFIX/bin:\$PATH python -m mu2estat env
-Users then do:  export PATH=$PREFIX/bin:\$PATH     (no conda activate)
+Users then do:  source $PREFIX/setup_mu2estat.sh     (PATH only, no conda activate)
 MSG

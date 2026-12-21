@@ -34,6 +34,9 @@ wins, in this order (`mu2ecombine.physics.header_candidates()` lists them; the e
 The toy builder and the tasks do not need it. How samples are normalized from the Norm tree of an ntuple
 (`Sample.from_ngen`, `Sample.from_livetime`) is described in [docs/mu2ecombine.md](docs/mu2ecombine.md).
 
+**Using a release?** `source <release>/setup_mu2estat.sh` replaces the two `export` lines, and
+[docs/workflow.md](docs/workflow.md) walks through the whole chain: new dataset, histograms (Mu2eEvtAna), model, limits.
+
 ## Quick start
 
 A *model builder* is a Python file with `build(outdir, **params) -> model directory` that writes a model with `mu2ecombine`.
@@ -181,6 +184,11 @@ fixed_keys = { task = "string", build_params = "string", input_param = "string",
 not of `limits`: a study that wants it adds a step with `fixed: {"task": "significance", "signal_strength": ...}` and names
 `<step>.significance_exp` (the `limits` task does not run the significance fit). Tests: `tests/test_kit.py`; with
 `MU2ESTAT_TEST_MU2EBO=<Mu2eBO checkout>` the replies are also run through Mu2eBO's `core/contract.py` parsers.
+
+## Releases
+
+A release is the Combine environment with a tagged Mu2eStat installed in it, plus `setup_mu2estat.sh`, `MANIFEST.txt` and
+`share/mu2estat/` (docs, examples), built by `env/make_env.sh --lock --ref <tag> <prefix>`; see [env/PUBLISH.md](env/PUBLISH.md).
 
 ## Tests
 
