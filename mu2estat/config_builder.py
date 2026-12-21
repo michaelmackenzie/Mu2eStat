@@ -138,13 +138,12 @@ def validate_config(cfg):
         c.error("samples", "expected a non-empty list")
     else:
         for i, s in enumerate(cfg["samples"]):
-            path = f"samples[{i}]"
+            path = f"samples[{s['name'] if isinstance(s, dict) and isinstance(s.get('name'), str) else i}]"
             if not c.keys(s, path, required=("name", "files", "normalization"),
                           optional=("signal", "enabled", "scale", "title", "files_mode")):
                 continue
             if not c.string(s["name"], f"{path}.name", name=True):
                 continue
-            path = f"samples[{s['name']}]"
             if s["name"] in samples:
                 c.error(path, "duplicate sample name")
             samples[s["name"]] = s
@@ -184,16 +183,18 @@ def validate_config(cfg):
         c.error("channels", "expected a non-empty list")
     else:
         for i, ch in enumerate(cfg["channels"]):
-            path = f"channels[{i}]"
-            if not c.keys(ch, path, required=("name", "observable", "hist", "processes"), optional=("title",)):
+            path = f"channels[{ch['name'] if isinstance(ch, dict) and isinstance(ch.get('name'), str) else i}]"
+            if not c.keys(ch, path, required=("name", "observable", "hist", "processes"),
+                          optional=("title", "fixed_window")):
                 continue
             if not c.string(ch["name"], f"{path}.name", name=True):
                 continue
-            path = f"channels[{ch['name']}]"
             if ch["name"] in channels:
                 c.error(path, "duplicate channel name")
             channels[ch["name"]] = ch
             c.string(ch["hist"], f"{path}.hist")
+            if "fixed_window" in ch:
+                c.boolean(ch["fixed_window"], f"{path}.fixed_window")
             if "title" in ch:
                 c.string(ch["title"], f"{path}.title")
             o = ch["observable"]
@@ -256,6 +257,15 @@ def validate_config(cfg):
                     if "mode" in v and not isinstance(v["mode"], str):
                         c.error(f"{vp}.mode", "expected a string")
 
+    obs_seen = {}
+    for ch in channels.values():
+        o = ch.get("observable")
+        if isinstance(o, dict) and all(k in o for k in ("name", "lo", "hi", "bin_width")):
+            key = (o["lo"], o["hi"], o["bin_width"])
+            if obs_seen.setdefault(o["name"], (key, ch["name"]))[0] != key:
+                c.error(f"channels[{ch['name']}].observable.name", f"observable {o['name']!r} is already used by channel "
+                        f"{obs_seen[o['name']][1]!r} with another range or binning: give each such channel its own "
+                        "name (e.g. p_sr, p_cr)")
     pnames = {ch["name"]: {p.get("name", p.get("sample")) for p in ch["processes"] if isinstance(p, dict)}
               for ch in channels.values() if isinstance(ch.get("processes"), list)}
     all_procs = set().union(*pnames.values()) if pnames else set()
@@ -562,7 +572,9 @@ def make_model(config, **overrides):
         win = {}
         for what in ("lo", "hi", "bin_width"):
             d = ov["window"][what]
-            win[what] = d.get(chc["name"], d.get(None, o[what]))
+            # an override without a channel suffix skips the channels marked "fixed_window" (e.g. control regions)
+            general = o[what] if chc.get("fixed_window", False) else d.get(None, o[what])
+            win[what] = d.get(chc["name"], general)
         if win["hi"] <= win["lo"]:
             raise ConfigError(f"channel '{chc['name']}': window [{win['lo']}, {win['hi']}] is empty")
         try:
