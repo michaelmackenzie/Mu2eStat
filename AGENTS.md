@@ -9,6 +9,7 @@ Statistics layer for Mu2e Combine analyses. Read README.md first.
   (`MU2ESTAT_COMBINE_BACKEND`).
 - `mu2estat/runner.py`: `text2workspace`, `run_combine` -> `CombineResult`; parsers for the `limit` tree, MultiDimFit, FitDiagnostics, toys (uproot; PyROOT only for the fit-diagnostics nuisance table). Never raises.
 - `mu2estat/builders.py`: load a builder file, coerce `k=v` params, `build_model`.
+- `mu2estat/config_builder.py`: generic JSON-config builder (`--builder mu2estat.config_builder`); schema/overrides in docs/config_builder.md, tests in `tests/test_config_builder.py`. Cuts stay in Mu2eEvtAna; no default physics numbers.
 - `mu2estat/studies/`: one module per study, each `study(model, workdir, **params) -> {status, files, message, metadata}` with `@study` (never raises, writes `result.json`). `_common.py` has the shared Combine options and model resolution.
 - `mu2estat/tasks.py`: the task registry (`TaskSpec`/`ParamSpec`), the single source for the CLI and the MCP server. `run_task` validates parameters. `check_registry()` verifies specs against function signatures.
 - `mu2estat/cli.py`: `python -m mu2estat {list,describe,env,build,run}`. `serve` starts the MCP server.

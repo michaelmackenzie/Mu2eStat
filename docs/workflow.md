@@ -65,6 +65,10 @@ def build(outdir, hist_files="", window_lo=95., window_hi=105., **_):
 are illustrative**: replace them with ones derived from your samples' `Norm` counts before quoting a result.
 `examples/toy_builder.py` needs no input files (use it to check the installation).
 
+Most analyses need no builder code at all: `--builder mu2estat.config_builder` reads a JSON config (channels, samples with
+`ngen`/`livetime` normalization, uncertainties) and takes study knobs as flat overrides (`scale.cosmics=1.2`, `enable.rpc=1`,
+`livetime_scale=2`). See [config_builder.md](config_builder.md).
+
 ```bash
 python -m mu2estat build --builder my_builder.py --param hist_files=sig.root,dio.root --param window_lo=100 --out out/model
 python -m mu2estat describe limits          # parameters and metrics of a task

@@ -41,6 +41,8 @@ The toy builder and the tasks do not need it. How samples are normalized from th
 
 A *model builder* is a Python file with `build(outdir, **params) -> model directory` that writes a model with `mu2ecombine`.
 `examples/toy_builder.py` is a generic one (toy signal and background histograms generated in the script).
+For Mu2eEvtAna histograms, `--builder mu2estat.config_builder` builds the model from a JSON config with no
+builder code: [docs/config_builder.md](docs/config_builder.md).
 
 ```bash
 python -m mu2estat list                                           # the tasks
