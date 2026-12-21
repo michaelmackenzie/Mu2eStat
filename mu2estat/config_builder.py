@@ -35,7 +35,13 @@ NORM_KEYS = {"exposure": (("livetime",), "exposure"), "npot": (("ngen",), "npot"
              "generated_livetime": (("livetime",), "generated_livetime"), "events": (("ngen", "livetime", "weight"), "events"),
              "weight": (("weight",), "weight"), "spectrum_width": (("ngen",), "spectrum_width")}
 GLOBAL_OVERRIDES = ("config", "hist_dir", "signal_scale", "livetime_scale", "mc_stats", "plots", "inputs_param", "allow_unused_inputs",
-                    "npot_scale", "poi_lo", "poi_hi", "workspace")
+                    "npot_scale", "poi_lo", "poi_hi", "workspace", "binned")
+# per-process shape overrides: <head>.<channel>.<process> or <head>.<process> (every channel with that process); `binned` and
+# prior.<nuisance> are described in parse_overrides
+SHAPE_OVERRIDES = ("shape", "function", "order", "fit_range_lo", "fit_range_hi", "fit_range", "shape_hists", "shape_combine",
+                   "params", "binned", "rate_from", "rate_scale")
+COMBINES = ("sum", "unit", "weights")
+PRIORS = ("off", "constrained", "free")
 V2_TOP_KEYS = ("workspace", "groups", "card_comments", "figure_label", "scale_params")
 MODES = ("shape", "shape_only", "rate")      # variation modes of mu2ecombine.shapes.MODES (repeated: no ROOT import here)
 DEFAULT_INPUTS_PARAM = "hist_files"
@@ -45,7 +51,7 @@ WINDOW_OVERRIDES = ("window_lo", "window_hi", "bin_width")      # optionally wit
 # (scale.<sample>, ...) are coerced here.
 DEFAULTS = dict(config="", hist_dir="", signal_scale=1., livetime_scale=1., window_lo=None, window_hi=None,
                 bin_width=None, mc_stats=None, plots=None, inputs_param="", allow_unused_inputs=None, npot_scale=1.,
-                poi_lo=None, poi_hi=None, workspace=None)
+                poi_lo=None, poi_hi=None, workspace=None, binned=None)
 
 _NAME = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -283,7 +289,7 @@ def validate_config(cfg):
             seen = set()
             for j, p in enumerate(procs):
                 pp = f"{path}.processes[{j}]"
-                if not c.keys(p, pp, required=("sample",), optional=("name", "hist", "variations")):
+                if not c.keys(p, pp, required=("sample",), optional=("name", "hist", "variations"), v2=("shape", "rate", "rate_fallback")):
                     continue
                 if p["sample"] not in samples:
                     c.error(f"{pp}.sample", f"unknown sample {p['sample']!r} (defined: {', '.join(samples) or 'none'})")
@@ -295,11 +301,20 @@ def validate_config(cfg):
                 seen.add(pname)
                 if "hist" in p:
                     c.string(p["hist"], f"{pp}.hist")
+                if "shape" in p:
+                    _check_shape(c, p["shape"], f"{pp}.shape")
+                if "rate" in p:
+                    _check_rate(c, p["rate"], f"{pp}.rate")
+                if "rate_fallback" in p:
+                    _check_rate_fallback(c, p["rate_fallback"], f"{pp}.rate_fallback")
+                if "rate" in p and "rate_fallback" in p:
+                    c.error(pp, "give either 'rate' (always take the rate from other histograms) or 'rate_fallback' (only "
+                            "if the process histogram has no events)")
                 vnames = set()
                 for k, v in enumerate(p.get("variations", [])):
                     vp = f"{pp}.variations[{k}]"
                     if not c.keys(v, vp, required=("name",), optional=("systematic", "set", "hist", "up", "down",
-                                                                         "mode")):
+                                                                         "mode"), v2=("sets",)):
                         continue
                     c.string(v["name"], f"{vp}.name", name=True)
                     if v["name"] in vnames:
@@ -311,17 +326,21 @@ def validate_config(cfg):
                         c.error(vp, "give either systematic+set (a Mu2eEvtAna systematic) or up+down (histogram paths)")
                     elif by_sys:
                         c.string(v["systematic"], f"{vp}.systematic")
-                        if "set" not in v:
-                            c.error(f"{vp}.set", "required with 'systematic'")
-                        elif isinstance(v["set"], bool) or not isinstance(v["set"], (int, str)):
+                        if ("set" in v) == ("sets" in v):
+                            c.error(vp, "give exactly one of 'set' (the selection set number) and 'sets' (a list: the "
+                                    "histograms of the sets are summed)")
+                        elif "set" in v and (isinstance(v["set"], bool) or not isinstance(v["set"], (int, str))):
                             c.error(f"{vp}.set", "expected the selection set number")
+                        elif "sets" in v and not (isinstance(v["sets"], list) and v["sets"] and all(
+                                isinstance(x, (int, str)) and not isinstance(x, bool) for x in v["sets"])):
+                            c.error(f"{vp}.sets", "expected a non-empty list of selection set numbers")
                     else:
                         if "up" not in v or "down" not in v:
                             c.error(vp, "give both up and down")
                         for k2 in ("up", "down"):
                             if k2 in v:
                                 c.string(v[k2], f"{vp}.{k2}")
-                        for k2 in ("set", "hist"):
+                        for k2 in ("set", "sets", "hist"):
                             if k2 in v:
                                 c.error(f"{vp}.{k2}", "only used with 'systematic'")
                     if "mode" in v and v["mode"] not in MODES:
@@ -493,6 +512,158 @@ def validate_config(cfg):
     return c.problems
 
 
+# parameters of the predefined functions of mu2ecombine.pdfs (default_params), to validate `params` without importing ROOT
+FIT_FUNCTIONS = ("gauss", "cb", "dscb", "landau_cb", "exponential", "power", "chebychev", "bernstein", "exp_poly", "endpoint")
+ORDER_FUNCTIONS = ("chebychev", "bernstein", "exp_poly", "endpoint")
+_FIXED_PARAMS = {"gauss": ("mean", "sigma"), "cb": ("mean", "sigma", "alpha", "n"),
+                 "dscb": ("mean", "sigma", "sigmaR", "alphaL", "nL", "alphaR", "nR"),
+                 "landau_cb": ("mean", "a", "b", "alpha1", "n1", "alpha2", "n2"), "exponential": ("slope",),
+                 "power": ("index",)}
+SHAPE_MODELS = ("template", "fit", "uniform")
+
+
+def function_params(function, order=None):
+    """Names of the parameters of a predefined function (mu2ecombine.pdfs.make_pdf), for the given order (default as there:
+    0 for endpoint, else 2)."""
+    n = (0 if function == "endpoint" else 2) if order is None else int(order)
+    if function in _FIXED_PARAMS:
+        return list(_FIXED_PARAMS[function])
+    if function in ("chebychev", "exp_poly"):
+        return [f"c{i}" for i in range(1, n + 1)]
+    if function == "bernstein":
+        return [f"c{i}" for i in range(0, n + 1)]
+    if function == "endpoint":
+        return ["e0", "a"] + [f"c{i}" for i in range(1, n + 1)]
+    return []
+
+
+def shape_problems(shape):
+    """[(subpath, message)] problems of a resolved shape dict (also used for the shape after overrides)."""
+    out = []
+    model = shape.get("model", "template")
+    if model not in SHAPE_MODELS:
+        return [("model", f"unknown model {model!r}, use {', '.join(SHAPE_MODELS)}")]
+    fitted = model in ("fit", "uniform")
+    for k in ("function", "order", "params", "binned", "fit_range", "fit_range_note"):
+        if k in shape and not fitted:
+            out.append((k, f"only used with model 'fit' or 'uniform' (this is a {model})"))
+    hists = shape.get("hists") or []
+    if len(hists) > 1 and "combine" not in shape:
+        out.append(("combine", "required with several histograms: 'sum' (raw sum), 'unit' (each normalized to unit area "
+                    "before the sum, so a high-rate histogram does not dominate) or 'weights' (with `weights`)"))
+    if "combine" in shape:
+        if shape["combine"] not in COMBINES:
+            out.append(("combine", f"unknown combination {shape['combine']!r}, use {', '.join(COMBINES)}"))
+        if not hists:
+            out.append(("combine", "needs `hists`"))
+        if shape["combine"] == "weights" and "weights" not in shape:
+            out.append(("weights", "required by combine 'weights'"))
+    if "weights" in shape:
+        w = shape["weights"]
+        if shape.get("combine") != "weights":
+            out.append(("weights", "only used with combine 'weights'"))
+        elif not (isinstance(w, list) and len(w) == len(hists) and all(
+                isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0 for x in w)):
+            out.append(("weights", f"expected {len(hists)} positive numbers, one per histogram of `hists`"))
+    if model == "uniform":
+        for k in ("function", "order", "params"):
+            if k in shape:
+                out.append((k, "not used by model 'uniform'"))
+    if model == "fit":
+        f = shape.get("function")
+        if f is None:
+            out.append(("function", f"required by model 'fit' (one of {', '.join(FIT_FUNCTIONS)})"))
+        elif f not in FIT_FUNCTIONS:
+            out.append(("function", f"unknown function {f!r}, use one of {', '.join(FIT_FUNCTIONS)} (a uniform shape is "
+                        "model 'uniform')"))
+        else:
+            if "order" in shape and f not in ORDER_FUNCTIONS:
+                out.append(("order", f"function '{f}' has no order (functions with an order: {', '.join(ORDER_FUNCTIONS)})"))
+            names = function_params(f, shape.get("order"))
+            for k in shape.get("params", {}):
+                if k not in names:
+                    out.append((f"params.{k}", f"function '{f}'" + (f" of order {shape['order']}" if "order" in shape else "")
+                                + f" has no parameter {k!r} (has {', '.join(names) or 'none'})"))
+    return out
+
+
+def _check_shape(c, shape, path):
+    if not c.keys(shape, path, optional=("model", "hists", "combine", "weights", "function", "order", "params", "binned",
+                                         "fit_range", "fit_range_note", "sparse_fallback")):
+        return
+    for sub, msg in shape_problems(shape):
+        c.error(f"{path}.{sub}", msg)
+    if "hists" in shape and not (isinstance(shape["hists"], list) and shape["hists"]
+                                 and all(isinstance(x, str) and x for x in shape["hists"])):
+        c.error(f"{path}.hists", "expected a non-empty list of histogram paths (relative to Ana/Hist)")
+    if "order" in shape and (isinstance(shape["order"], bool) or not isinstance(shape["order"], int) or shape["order"] < 0):
+        c.error(f"{path}.order", "expected an integer >= 0")
+    if "binned" in shape:
+        c.boolean(shape["binned"], f"{path}.binned")
+    if "fit_range" in shape:
+        r = shape["fit_range"]
+        if not (isinstance(r, list) and len(r) == 2 and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in r)
+                and r[0] < r[1]):
+            c.error(f"{path}.fit_range", "expected [lo, hi] with lo < hi")
+    if "fit_range_note" in shape:
+        c.string(shape["fit_range_note"], f"{path}.fit_range_note")
+    if "params" in shape:
+        if not isinstance(shape["params"], dict):
+            c.error(f"{path}.params", "expected an object {parameter: value or [init, lo, hi]}")
+        else:
+            for k, v in shape["params"].items():
+                ok = (isinstance(v, (int, float)) and not isinstance(v, bool)) or (
+                    isinstance(v, list) and len(v) in (2, 3) and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                                                                       for x in v))
+                if not ok:
+                    c.error(f"{path}.params.{k}", "expected a number (fixed) or [init, lo, hi]")
+    if "sparse_fallback" in shape:
+        s = shape["sparse_fallback"]
+        if shape.get("model", "template") != "fit":
+            c.error(f"{path}.sparse_fallback", "only used with model 'fit'")
+        elif c.keys(s, f"{path}.sparse_fallback", required=("min_filled_fraction", "model")):
+            if c.number(s["min_filled_fraction"], f"{path}.sparse_fallback.min_filled_fraction") and not (
+                    0. < s["min_filled_fraction"] <= 1.):
+                c.error(f"{path}.sparse_fallback.min_filled_fraction", "expected a fraction in (0, 1]")
+            if s["model"] != "uniform":
+                c.error(f"{path}.sparse_fallback.model", "only 'uniform' is available")
+
+
+def _check_rate(c, rate, path):
+    if not c.keys(rate, path, required=("from",), optional=("window", "scale", "scale_from")):
+        return
+    f = rate["from"]
+    if not (isinstance(f, list) and f and all(isinstance(x, str) and x for x in f)):
+        c.error(f"{path}.from", "expected a non-empty list of histogram paths (relative to Ana/Hist), e.g. a control region")
+    _check_window(c, rate.get("window"), f"{path}.window")
+    if ("scale" in rate) == ("scale_from" in rate):
+        c.error(path, "give exactly one of 'scale' (the explicit transfer factor SR/CR) and 'scale_from' (measure it from "
+                "looser histograms)")
+    if "scale" in rate:
+        c.number(rate["scale"], f"{path}.scale", positive=True)
+    if "scale_from" in rate:
+        s = rate["scale_from"]
+        if c.keys(s, f"{path}.scale_from", required=("numerator", "denominator"), optional=("window", "lnN")):
+            for k in ("numerator", "denominator"):
+                c.string(s[k], f"{path}.scale_from.{k}")
+            _check_window(c, s.get("window"), f"{path}.scale_from.window")
+            if "lnN" in s:
+                c.string(s["lnN"], f"{path}.scale_from.lnN", name=True)
+
+
+def _check_window(c, w, path):
+    if w is not None and not (isinstance(w, list) and len(w) == 2 and all(
+            isinstance(x, (int, float)) and not isinstance(x, bool) for x in w) and w[0] < w[1]):
+        c.error(path, "expected [lo, hi] with lo < hi")
+
+
+def _check_rate_fallback(c, r, path):
+    if c.keys(r, path, required=("hists", "divide_by")):
+        if not (isinstance(r["hists"], list) and r["hists"] and all(isinstance(x, str) and x for x in r["hists"])):
+            c.error(f"{path}.hists", "expected a non-empty list of histogram paths")
+        c.number(r["divide_by"], f"{path}.divide_by", positive=True)
+
+
 def _nuisance_names(cfg, channels):
     """Nuisance names a group pattern can match: the lnN, shape_shift, variation and param names, and (if mc_stats is not
     switched off) the per-channel, per-process mcstat_<channel>_<process>."""
@@ -636,7 +807,8 @@ def parse_overrides(cfg, overrides):
     out = {k: {} for k in SAMPLE_OVERRIDES}
     out.update(lnN={}, window={"lo": {}, "hi": {}, "bin_width": {}}, signal_scale=1., livetime_scale=1.,
                hist_dir=None, mc_stats=None, plots=None, inputs=[], inputs_param=inputs_param_name(cfg, overrides),
-               allow_unused_inputs=None, npot_scale=1., poi_lo=None, poi_hi=None, workspace=None)
+               allow_unused_inputs=None, npot_scale=1., poi_lo=None, poi_hi=None, workspace=None, binned=None,
+               shape={h: {} for h in SHAPE_OVERRIDES}, prior={})
     for key, value in (overrides or {}).items():
         if value is None or key == "config":
             continue
@@ -666,6 +838,30 @@ def parse_overrides(cfg, overrides):
                 raise ConfigError(f"override {key}: unknown lnN uncertainty {tail!r} (defined: "
                                   f"{', '.join(sorted(lnN)) or 'none'})")
             out["lnN"][tail] = _number(value, key, positive=True)
+        elif (head in SHAPE_OVERRIDES or head == "prior") and tail and cfg["schema"] != SCHEMA:
+            raise ConfigError(f"override {key}: requires schema {SCHEMA!r}")
+        elif head in SHAPE_OVERRIDES and tail:
+            parts = tail.split(".")
+            if len(parts) > 2:
+                raise ConfigError(f"override {key}: use {head}.<channel>.<process> or {head}.<process>")
+            ch, pn = (parts[0], parts[1]) if len(parts) == 2 else (None, parts[0])
+            if ch is not None and ch not in channels:
+                raise ConfigError(f"override {key}: unknown channel {ch!r} (defined: {', '.join(sorted(channels))})")
+            if not any(pn == p.get("name", p["sample"]) for c in cfg["channels"] if ch in (None, c["name"])
+                       for p in c["processes"]):
+                raise ConfigError(f"override {key}: no process {pn!r}" + (f" in channel {ch!r}" if ch else ""))
+            out["shape"][head][(ch, pn)] = _shape_override(head, value, key)
+        elif head == "prior" and tail:
+            names = {v["name"] for c in cfg["channels"] for p in c["processes"] for v in p.get("variations", [])} | {
+                x["name"] for x in cfg.get("uncertainties", {}).get("shape_shift", [])}
+            if tail not in names:
+                raise ConfigError(f"override {key}: unknown shape nuisance {tail!r} (variations and shape_shifts: "
+                                  f"{', '.join(sorted(names)) or 'none'})")
+            if str(value) not in PRIORS:
+                raise ConfigError(f"override {key}={value!r}: use {', '.join(PRIORS)}")
+            out["prior"][tail] = str(value)
+        elif not tail and key == "binned":
+            out["binned"] = _boolean(value, key)
         elif head in WINDOW_OVERRIDES:
             if tail and tail not in channels:
                 raise ConfigError(f"override {key}: unknown channel {tail!r} (defined: {', '.join(sorted(channels))})")
@@ -693,11 +889,154 @@ def parse_overrides(cfg, overrides):
             known = [f"{p}.<sample>" for p in SAMPLE_OVERRIDES] + ["lnN.<name>"] \
                 + [f"{w}[.<channel>]" for w in WINDOW_OVERRIDES] + list(GLOBAL_OVERRIDES) + [out["inputs_param"]]
             raise ConfigError(f"unknown override {key!r}; available: {', '.join(known)}")
+    for c in cfg["channels"]:
+        window = (c["observable"]["lo"], c["observable"]["hi"])
+        for p in c["processes"]:
+            pn = p.get("name", p["sample"])
+            if any((c["name"], pn) in d or (None, pn) in d for d in out["shape"].values()):
+                resolve_rate(p, out, c["name"], pn)
+                res = resolve_shape(p.get("shape"), out, c["name"], pn, window)
+                for sub, msg in shape_problems(res):
+                    raise ConfigError(f"overrides of channel {c['name']!r} process {pn!r}: {sub}: {msg}")
     lo = out["poi_lo"] if out["poi_lo"] is not None else cfg.get("poi", {}).get("range", (0., 20.))[0]
     hi = out["poi_hi"] if out["poi_hi"] is not None else cfg.get("poi", {}).get("range", (0., 20.))[1]
     if lo >= hi and (out["poi_lo"] is not None or out["poi_hi"] is not None):
         raise ConfigError(f"override poi_lo/poi_hi: the POI range [{lo:g}, {hi:g}] is empty")
     return out
+
+
+def _shape_override(head, value, key):
+    if head == "binned":
+        return _boolean(value, key)
+    if head == "shape":
+        if str(value) not in SHAPE_MODELS:
+            raise ConfigError(f"override {key}={value!r}: use {', '.join(SHAPE_MODELS)}")
+        return str(value)
+    if head == "function":
+        if str(value) not in FIT_FUNCTIONS:
+            raise ConfigError(f"override {key}={value!r}: use one of {', '.join(FIT_FUNCTIONS)}")
+        return str(value)
+    if head == "order":
+        x = _number(value, key, nonneg=True)
+        if x != int(x):
+            raise ConfigError(f"override {key}={value!r}: expected an integer")
+        return int(x)
+    if head in ("fit_range_lo", "fit_range_hi"):
+        return _number(value, key)
+    if head == "fit_range":
+        if str(value) != "none":
+            raise ConfigError(f"override {key}={value!r}: only 'none' (fit in the channel window); set the edges with "
+                              "fit_range_lo / fit_range_hi")
+        return None
+    if head == "shape_combine":
+        if str(value) not in COMBINES[:2]:
+            raise ConfigError(f"override {key}={value!r}: use sum or unit (weights are set in the config)")
+        return str(value)
+    if head == "rate_from":
+        return _boolean(value, key)
+    if head == "rate_scale":
+        return _number(value, key, positive=True)
+    if head == "params":
+        out = {}
+        for item in str(value).split(";"):
+            name, _, rest = item.partition("=")
+            try:
+                nums = [float(x) for x in rest.split(",")]
+            except ValueError:
+                nums = []
+            if not name.strip() or len(nums) not in (1, 2, 3):
+                raise ConfigError(f"override {key}={value!r}: use name=value or name=init,lo,hi, separated by ';'")
+            out[name.strip()] = nums[0] if len(nums) == 1 else nums
+        return out
+    items = [x.strip() for x in str(value).split(",") if x.strip()]                 # shape_hists
+    if not items:
+        raise ConfigError(f"override {key}: give a comma-separated list of histogram paths")
+    return items
+
+
+_MISSING = object()
+
+
+def resolve_shape(shape, ov, channel, process, window):
+    """The shape dict of a process after the overrides `ov['shape']` / `ov['binned']` (parse_overrides): the config's
+    `shape` (default: a template) with `shape.<ch>.<p>`, `function`, `order`, `fit_range_lo/hi`, `fit_range`, `shape_hists`
+    and `binned` applied (the most specific key wins: <ch>.<p> over <p>). A new `function` clears `params` and `order`."""
+    s = dict(shape or {})
+    s.setdefault("model", "template")
+
+    def get(head):
+        d = ov["shape"].get(head, {})
+        return d.get((channel, process), d.get((None, process), _MISSING))
+
+    m = get("shape")
+    if m is not _MISSING:
+        s["model"] = m
+        drop = {"template": ("function", "order", "params", "binned", "fit_range", "fit_range_note", "sparse_fallback"),
+                "uniform": ("function", "order", "params"), "fit": ()}[m]
+        for k in drop:
+            s.pop(k, None)
+    f = get("function")
+    if f is not _MISSING:
+        s["function"] = f
+        for k in ("params", "order"):
+            s.pop(k, None)
+    o = get("order")
+    if o is not _MISSING:
+        s["order"] = o
+    if get("fit_range") is None:
+        s.pop("fit_range", None)
+    for head, idx in (("fit_range_lo", 0), ("fit_range_hi", 1)):
+        v = get(head)
+        if v is not _MISSING:
+            r = list(s.get("fit_range", window))
+            r[idx] = v
+            s["fit_range"] = r
+    h = get("shape_hists")
+    if h is not _MISSING:
+        s["hists"] = h
+        s.pop("weights", None)
+        if s.get("combine") == "weights":
+            s.pop("combine")
+    cb_ = get("shape_combine")
+    if cb_ is not _MISSING:
+        s["combine"] = cb_
+        s.pop("weights", None)
+    pr = get("params")
+    if pr is not _MISSING:
+        s["params"] = {k: (list(v) if isinstance(v, list) else v) for k, v in pr.items()}
+    if get("fit_range") is None or get("fit_range_lo") is not _MISSING or get("fit_range_hi") is not _MISSING:
+        s.pop("fit_range_note", None)               # an overridden range is explicit, not the analysis' default
+    b = get("binned")
+    if b is _MISSING:
+        b = ov["binned"]
+    if b is not None and s["model"] in ("fit", "uniform"):
+        s["binned"] = b
+    return s
+
+
+def resolve_rate(process, ov, channel, name):
+    """The `rate` block of a process after the overrides `rate_from.<ch>.<p>=0/1` (switch the block off, or require it) and
+    `rate_scale.<ch>.<p>` (an explicit transfer factor replacing `scale` / `scale_from`); None if the rate comes from the
+    process histogram."""
+    d = ov["shape"]
+
+    def get(head):
+        x = d.get(head, {})
+        return x.get((channel, name), x.get((None, name), _MISSING))
+    r = process.get("rate")
+    on = get("rate_from")
+    if on is False:
+        return None
+    if r is None:
+        if on is True:
+            raise ConfigError(f"override rate_from for channel {channel!r} process {name!r}: the process has no 'rate' block")
+        if get("rate_scale") is not _MISSING:
+            raise ConfigError(f"override rate_scale for channel {channel!r} process {name!r}: the process has no 'rate' block")
+        return None
+    s = get("rate_scale")
+    if s is not _MISSING:
+        r = {**{k: v for k, v in r.items() if k not in ("scale", "scale_from")}, "scale": s}
+    return r
 
 
 def load_config(config):
@@ -835,6 +1174,48 @@ def describe_config(config):
         knobs.append(_knob(f"lnN.{x['name']}", "float", x["kappa"] if sym else None,
                            "log-normal kappa (> 0); replaces a symmetric kappa or both sides of an asymmetric up/down",
                            f"lnN {x['name']}", **({} if sym else dict(current=dict(up=x["up"], down=x["down"])))))
+    multi = {}
+    for chc in cfg["channels"]:
+        for p in chc["processes"]:
+            multi.setdefault(p.get("name", p["sample"]), []).append(chc)
+    for chc in (cfg["channels"] if v2 else []):
+        o = chc["observable"]
+        for p in chc["processes"]:
+            pn, sh = p.get("name", p["sample"]), p.get("shape", {})
+            where = f"{chc['name']}.{pn}"
+            keys = [(where, f"process {pn} in channel {chc['name']}", chc)]
+            if len(multi[pn]) > 1 and chc is multi[pn][0]:
+                keys.append((pn, f"process {pn} in every channel", None))
+            for key, touches, only in keys:
+                model_ = sh.get("model", "template")
+                fr = sh.get("fit_range")
+                knobs.append(_knob(f"shape.{key}", "str", model_, "shape model: template, fit (a predefined function) or "
+                                   "uniform", touches, choices=list(SHAPE_MODELS)))
+                knobs.append(_knob(f"function.{key}", "str", sh.get("function"), "function of a fitted shape (one of "
+                                   + ", ".join(FIT_FUNCTIONS) + "); clears params and order", touches))
+                knobs.append(_knob(f"order.{key}", "int", sh.get("order"), "order of chebychev/bernstein/exp_poly/endpoint",
+                                   touches))
+                knobs.append(_knob(f"fit_range_lo.{key}", "float", fr[0] if fr else None, "lower edge of the shape fit range "
+                                   "(may lie below the window, in whole bins)", touches))
+                knobs.append(_knob(f"fit_range_hi.{key}", "float", fr[1] if fr else None, "upper edge of the shape fit range",
+                                   touches))
+                knobs.append(_knob(f"fit_range.{key}", "str", None, "'none': fit in the channel window", touches))
+                knobs.append(_knob(f"shape_hists.{key}", "str", ",".join(sh["hists"]) if sh.get("hists") else None,
+                                   "comma-separated histograms the shape comes from (summed; the rate stays the process "
+                                   "histogram)", touches))
+                knobs.append(_knob(f"binned.{key}", "bool", sh.get("binned") if "binned" in sh else None,
+                                   "a fitted shape is used binned (no MC bin fluctuations) or unbinned (PDF in the workspace)",
+                                   touches))
+    if v2:
+        knobs.append(_knob("binned", "bool", None, "binned=0/1 for every fitted shape without its own binned.<ch>.<p>",
+                           "all fits"))
+    vnames = sorted({v["name"] for c in cfg["channels"] for p in c["processes"] for v in p.get("variations", [])}
+                    | {x["name"] for x in unc.get("shape_shift", [])})
+    free = set(unc.get("unconstrained", [])) if isinstance(unc.get("unconstrained", []), list) else {unc["unconstrained"]}
+    for n in (vnames if v2 else []):
+        knobs.append(_knob(f"prior.{n}", "str", "free" if n in free else "constrained",
+                           "prior of the shape nuisance: off (not in the model), constrained (unit Gaussian) or free (flat)",
+                           f"nuisance {n}", choices=list(PRIORS)))
     mcs = unc.get("mc_stats")
     knobs.append(_knob("mc_stats", "bool", mcs if isinstance(mcs, bool) else (mcs.get("enabled", True) if isinstance(mcs, dict) else None),
                        "MC statistical uncertainty on or off (null: the Model default)", "model"))
@@ -1026,7 +1407,7 @@ def make_model(config, **overrides):
                                  "normalization": details[name]}
 
     signals = {s["name"] for s in cfg["samples"] if s.get("signal", False)}
-    overview, windows = [], {}
+    overview, windows, tf_lnN = [], {}, []
     if not (signals & {n for n, e in enabled.items() if e}):
         raise ConfigError("no enabled signal sample: mark at least one enabled sample with \"signal\": true")
     for chc in cfg["channels"]:
@@ -1054,27 +1435,45 @@ def make_model(config, **overrides):
             pname = p.get("name", sname)
             hpath = p.get("hist", chc["hist"])
             nominal = summed(sname, lambda f: f.hist(hpath), hpath)
+            res = resolve_shape(p.get("shape"), ov, chc["name"], pname, (win["lo"], win["hi"]))
+            where = f"channel '{chc['name']}' process '{pname}'"
+            read = lambda paths, sname=sname: _sum([summed(sname, lambda f, pp=pp: f.hist(pp), pp) for pp in paths])  # noqa: E731
+            rate_h, rate_value, rate_detail, rate_lnN = _rate_source(
+                mc, where, read, resolve_rate(p, ov, chc["name"], pname), p.get("rate_fallback"), nominal, win, obs)
+            for lname, kappa in rate_lnN:
+                tf_lnN.append((lname, kappa, pname, chc["name"]))
             variations = {}
             for v in p.get("variations", []):
+                if ov["prior"].get(v["name"]) == "off":
+                    continue                                   # prior.<name>=off: the nuisance is not in the model
                 if "systematic" in v:
-                    sysname, sset, vh = v["systematic"], v["set"], v.get("hist", "obs")
+                    sysname, vh = v["systematic"], v.get("hist", "obs")
+                    sets = v["sets"] if "sets" in v else [v["set"]]
                     try:
-                        up = summed(sname, lambda f: f.variation(sysname, sset, vh)[0], f"{sysname} up")
-                        down = summed(sname, lambda f: f.variation(sysname, sset, vh)[1], f"{sysname} down")
+                        up = _sum([summed(sname, lambda f: f.variation(sysname, s_, vh)[0], f"{sysname} up") for s_ in sets])
+                        down = _sum([summed(sname, lambda f: f.variation(sysname, s_, vh)[1], f"{sysname} down") for s_ in sets])
                     except mc.InputError as e:
                         raise ConfigError(f"sample '{sname}' variation '{v['name']}': {e}") from None
                 else:
                     up = summed(sname, lambda f: f.hist(v["up"]), v["up"])
                     down = summed(sname, lambda f: f.hist(v["down"]), v["down"])
                 variations[v["name"]] = (up, down, v.get("mode", "shape"))
-            shape = mc.Template(nominal, variations=variations) if variations else nominal
+            raw_shape = [summed(sname, lambda f, hp=hp: f.hist(hp), hp) for hp in res["hists"]] if res.get("hists") else None
+            shape, treatment = _make_shape(mc, where, res, rate_h, raw_shape, variations, win, obs, o.get("title"), rate_value)
+            treatment["hist"] = hpath
+            if rate_detail:
+                treatment["rate"] = rate_detail
+            info["channels"][chc["name"]].setdefault("treatment", {})[pname] = treatment
+            if "fit_range" in treatment and treatment["model"] in ("fit", "uniform"):
+                info.setdefault("shape_ranges", []).append(dict(channel=chc["name"], process=pname, range=treatment["fit_range"],
+                                                                note=res.get("fit_range_note"), unit=treatment["unit"]))
             try:
                 ch.add(pname, shape, signal=sname in signals, title=_title(cfg, sname), color=_sample(cfg, sname).get("color"))
             except (mc.ModelError, ValueError) as e:
-                raise ConfigError(f"channel '{chc['name']}' process '{pname}': {e}") from None
+                raise ConfigError(f"{where}: {e}") from None
             overview.append(dict(channel=chc["name"], process=pname, signal=sname in signals, title=_title(cfg, sname) or pname,
-                                 hist=nominal.Clone(f"_ov_{chc['name']}_{pname}"), color=ch.processes[pname].color))
-            yields["yields"][pname] = _window_yield(nominal, win["lo"], win["hi"])
+                                 hist=rate_h.Clone(f"_ov_{chc['name']}_{pname}"), color=ch.processes[pname].color))
+            yields["yields"][pname] = rate_value if rate_value is not None else _window_yield(rate_h, win["lo"], win["hi"])
 
     present = {pname for ch in info["channels"].values() for pname in ch["yields"]}
     for r in cfg.get("rate_params", []):
@@ -1104,10 +1503,14 @@ def make_model(config, **overrides):
         model.shape_shift(x["name"], shift=x.get("shift", 0.), stretch=x.get("stretch", 0.), about=x.get("about"),
                           processes=_sel(x.get("processes", "*")), channels=_sel(x.get("channels", "*")),
                           axis=x.get("axis"))
+    for lname, kappa, pname, chname in tf_lnN:        # transfer-factor uncertainties of CR-derived rates
+        model.lnN(lname, kappa, processes=pname, channels=chname)
     for x in u.get("params", []):
         model.param(x["name"], mean=x.get("mean", 0.), sigma=x["sigma"])
-    if "unconstrained" in u:
-        model.unconstrained(*_as_list(u["unconstrained"]))
+    free = [n for n in (_as_list(u["unconstrained"]) if "unconstrained" in u else []) if ov["prior"].get(n) != "constrained"]
+    free += [n for n, m in ov["prior"].items() if m == "free" and n not in free]
+    if free:
+        model.unconstrained(*free)
     ms = ov["mc_stats"] if ov["mc_stats"] is not None else u.get("mc_stats")
     if isinstance(ms, bool):
         model.mc_stats(enabled=ms, auto=False)
@@ -1124,6 +1527,207 @@ def make_model(config, **overrides):
     if cfg["schema"] == SCHEMA:                    # schema /1 cards keep their text
         model.header = _header(cfg, ov, info, model)
     return model, info
+
+
+def _sum(hists):
+    """The sum of TH1s (the first is added to)."""
+    total = hists[0]
+    for h in hists[1:]:
+        total.Add(h)
+    return total
+
+
+def _unit(title):
+    """'MeV/c' from an observable title like 'Momentum (MeV/c)'; '' if it has no trailing parenthesis."""
+    m = re.search(r"\(([^()]*)\)\s*$", title or "")
+    return m.group(1) if m else ""
+
+
+def _window_sum(h, lo, hi, what):
+    """(sum, error) of the bins of h in [lo, hi] (bin edges of h), error from the bin errors in quadrature."""
+    import numpy as np
+    from mu2ecombine.hist import arrays
+    edges, values, variances = arrays(h)
+    ok = []
+    for x in (lo, hi):
+        i = np.where(np.abs(edges - x) <= 1e-6 * max(1., abs(x)))[0]
+        if not len(i):
+            raise ConfigError(f"{what}: the window edge {x:g} is not a bin edge of the histogram "
+                              f"({edges[0]:g}-{edges[-1]:g}, {len(edges) - 1} bins)")
+        ok.append(int(i[0]))
+    return float(values[ok[0]:ok[1]].sum()), float(np.sqrt(variances[ok[0]:ok[1]].sum()))
+
+
+def _rate_source(mc, where, read, rate, fallback, nominal, win, obs):
+    """(rate histogram on the channel binning, rate number or None, detail dict or None, [(lnN name, kappa)]) of a process.
+    Without `rate`/`rate_fallback`: the process histogram. `rate`: the rate is the window integral of the summed `from`
+    histograms times the transfer factor (explicit `scale`, or measured as numerator / denominator integrals of `scale_from`),
+    with the MC uncertainty of the control-region histograms (and of the factor, unless it is its own lnN); the per-bin
+    distribution is the control region's (the shape source overrides it). `rate_fallback`: a number
+    (sum of the histograms' window integral / divide_by), used only if the process histogram has no events in the window."""
+    import numpy as np
+    from mu2ecombine.model import binning
+    edges = np.asarray(binning(obs), dtype=float)
+    lo, hi = win["lo"], win["hi"]
+    if rate is None and fallback is None:
+        return nominal, None, None, []
+    if rate is None:
+        have = _window_yield(nominal, lo, hi)
+        if have > 0.:
+            return nominal, None, dict(source="process histogram", fallback_taken=False), []
+        total, _ = _window_sum(_rebinned(mc, where, read(fallback["hists"]), edges), lo, hi, where)
+        return nominal, total / fallback["divide_by"], dict(
+            source="rate_fallback", fallback_taken=True, hists=fallback["hists"], divide_by=fallback["divide_by"],
+            rate=total / fallback["divide_by"]), []
+    try:
+        cr = read(rate["from"])
+    except mc.InputError as e:
+        raise ConfigError(f"{where}: rate.from: {e}") from None
+    wlo, whi = rate.get("window", [lo, hi])
+    n, en = _window_sum(cr, wlo, whi, f"{where}: rate.from window")
+    if n <= 0.:
+        raise ConfigError(f"{where}: the rate histograms {rate['from']} have no events in the window {wlo:g}-{whi:g}")
+    detail = dict(source="control region", **{"from": rate["from"]}, window=[wlo, whi], cr_integral=n, cr_error=en)
+    rel = en / n
+    lnN = []
+    if "scale_from" in rate:
+        sf = rate["scale_from"]
+        slo, shi = sf.get("window", [wlo, whi])
+        try:
+            num, den = read([sf["numerator"]]), read([sf["denominator"]])
+        except mc.InputError as e:
+            raise ConfigError(f"{where}: rate.scale_from: {e}") from None
+        (a, ea), (b, eb) = (_window_sum(num, slo, shi, f"{where}: rate.scale_from.numerator"),
+                            _window_sum(den, slo, shi, f"{where}: rate.scale_from.denominator"))
+        if a <= 0. or b <= 0.:
+            raise ConfigError(f"{where}: rate.scale_from has no events: numerator {a:.6g}, denominator {b:.6g} in "
+                              f"{slo:g}-{shi:g}")
+        scale, rel_tf = a / b, float(np.hypot(ea / a, eb / b))
+        detail["scale_from"] = dict(numerator=sf["numerator"], denominator=sf["denominator"], window=[slo, shi],
+                                    numerator_integral=a, denominator_integral=b, scale=scale, rel_error=rel_tf)
+        if "lnN" in sf:
+            lnN.append((sf["lnN"], 1. + rel_tf))
+            detail["scale_from"]["lnN"] = sf["lnN"]
+        else:
+            rel = float(np.hypot(rel, rel_tf))        # no separate nuisance: it goes into the process' MC uncertainty
+    else:
+        scale = float(rate["scale"])
+    total = n * scale
+    detail.update(scale=scale, rate=total, rel_error=rel)
+    # the bin contents follow the control region's shape in the window; the errors are set so that the histogram's
+    # relative uncertainty is `rel` (what mu2ecombine reports as the process' MC uncertainty)
+    shape = _rebinned(mc, where, cr, edges)
+    _, v, _ = mc.hist.arrays(shape)
+    if v.sum() <= 0.:
+        raise ConfigError(f"{where}: the rate histograms have no events in the channel window {lo:g}-{hi:g} to take the "
+                          "per-bin shape from: give shape.hists")
+    c = v * (total / v.sum())
+    err = c * rel * (c.sum() / np.sqrt((c * c).sum()))
+    return mc.hist.make(edges, c, err ** 2, "rate"), None, detail, lnN
+
+
+def _rebinned(mc, where, h, edges):
+    try:
+        return mc.rebin_to(h, edges)
+    except Exception as e:
+        raise ConfigError(f"{where}: cannot rebin to the window {edges[0]:g}-{edges[-1]:g} (bin width "
+                          f"{edges[1] - edges[0]:g}): {e}") from None
+
+
+def _combine(mc, where, res, raw, target):
+    """The shape source: the histograms of `shape.hists` rebinned (and cut) to `target`, each normalized to unit area
+    (combine 'unit') or multiplied by its weight (combine 'weights'), then summed. Combining assumes the histograms have the
+    same shape."""
+    combine = res.get("combine", "sum")
+    parts = []
+    for i, (path, h) in enumerate(zip(res["hists"], raw)):
+        r = _rebinned(mc, f"{where}: shape histogram {path}", h, target)
+        if combine == "unit":
+            a = mc.hist.integral(r)
+            if a <= 0.:
+                raise ConfigError(f"{where}: shape histogram {path} is empty in {target[0]:g}-{target[-1]:g}: it cannot be "
+                                  "normalized to unit area")
+            r.Scale(1. / a)
+        elif combine == "weights":
+            r.Scale(res["weights"][i])
+        parts.append(r)
+    return _sum(parts)
+
+
+def _make_shape(mc, where, res, nominal, raw_shape, variations, win, obs, obs_title, rate_value=None):
+    """(shape for Channel.add, treatment dict) of one process from its resolved shape (resolve_shape): the rate histogram
+    (or `rate_value`, a number), the shape-source histograms (`shape.hists`, read but not yet combined) and the variations
+    {name: (up, down, mode)}."""
+    import numpy as np
+    from mu2ecombine.model import binning
+    edges = np.asarray(binning(obs), dtype=float)
+    kind = res["model"]
+    treat = dict(model=kind, variations=sorted(variations), unit=_unit(obs_title))
+    if res.get("hists"):
+        treat["shape_hists"] = list(res["hists"])
+        if len(res["hists"]) > 1:
+            treat["combine"] = res.get("combine")
+            if "weights" in res:
+                treat["weights"] = res["weights"]
+    fit_range = tuple(res["fit_range"]) if "fit_range" in res else None
+    try:
+        wide = mc.Fit("uniform", nominal, fit_range=fit_range).fit_edges(edges) if kind != "template" else edges
+    except (mc.shapes.ShapeError, ValueError) as e:
+        raise ConfigError(f"{where}: {e}") from None
+    shape_h = _combine(mc, where, res, raw_shape, wide) if raw_shape else None
+    if kind == "template" and rate_value is not None:
+        kind, res = "uniform", {k: v for k, v in res.items() if k not in ("function", "order", "params")}   # as build_model.py
+        treat["model"] = kind
+    if kind == "template":
+        if variations or shape_h is not None:
+            return mc.Template(nominal, shape=shape_h, variations=variations or None), treat
+        return nominal, treat
+    function = "uniform" if kind == "uniform" else res["function"]
+    sf = res.get("sparse_fallback")
+    if sf is not None:
+        _, values, _ = mc.hist.arrays(mc.rebin_to(nominal, edges))
+        frac = float(np.count_nonzero(values > 0.)) / len(values)
+        treat["sparse"] = dict(filled_fraction=frac, min_filled_fraction=sf["min_filled_fraction"], fallback_taken=False)
+        if frac < sf["min_filled_fraction"]:
+            treat["sparse"]["fallback_taken"] = True
+            function, kind = sf["model"], sf["model"]
+            res = {k: v for k, v in res.items() if k not in ("order", "params")}
+    treat.update(model=kind, function=function, binned=bool(res.get("binned", True)))
+    kwargs = {}
+    if function != "uniform":
+        if "order" in res:
+            kwargs["order"] = treat["order"] = res["order"]
+        if "params" in res:
+            kwargs["params"] = {k: (tuple(v) if isinstance(v, list) else v) for k, v in res["params"].items()}
+            treat["params"] = res["params"]
+    if fit_range is not None:
+        treat["fit_range"] = list(fit_range)
+    source = shape_h if shape_h is not None else nominal
+    rate = rate_value if rate_value is not None else nominal
+    try:
+        fit = mc.Fit(function, source, rate=rate, fit_range=fit_range, binned=treat["binned"], **kwargs)
+    except (mc.shapes.ShapeError, ValueError) as e:
+        raise ConfigError(f"{where}: {e}") from None
+    if len(wide) != len(edges):
+        # the shape source must populate the fit range beyond the window: an error, never a silent fallback to the window
+        def outside(h):
+            return mc.hist.integral(mc.rebin_to(h, wide)) - mc.hist.integral(mc.rebin_to(h, edges))
+        if outside(source) <= 0.:
+            raise ConfigError(f"{where}: the shape histograms {res.get('hists') or ['of the process']} have no entries in the "
+                              f"fit range {fit_range[0]:g}-{fit_range[1]:g} beyond the window {edges[0]:g}-{edges[-1]:g}: take "
+                              "the shape from histograms without the window's cut (shape.hists), or fit in the window")
+        for vname, (up, down, _) in variations.items():
+            try:
+                empty = outside(up) <= 0. or outside(down) <= 0.
+            except Exception as e:
+                raise ConfigError(f"{where}: the variation '{vname}' does not cover the fit range: {e}") from None
+            if empty:
+                raise ConfigError(f"{where}: the variation '{vname}' has no entries in the fit range beyond the window: "
+                                  "use sets whose histograms cover it, or switch the nuisance off (prior.<name>=off)")
+    if variations:
+        fit.variations = mc.shapes.as_variations({n: (mc.rebin_to(u, wide), mc.rebin_to(d, wide), m)
+                                                  for n, (u, d, m) in variations.items()})
+    return fit, treat
 
 
 def _sel(v):
@@ -1154,6 +1758,9 @@ def _header(cfg, ov, info, model):
     studies read (`# R_mue used for signal: 1.000e-15`)."""
     ref = cfg.get("poi", {}).get("reference")
     static = ([f"R_mue used for signal: {ref['value']:.3e}"] if ref else []) + list(cfg.get("card_comments", []))
+    for r in sorted(info.get("shape_ranges", []), key=lambda r: (r["channel"], r["process"])):
+        static.append(f"Shape fit range ({r['channel']}/{r['process']}): {r['range'][0]:g} - {r['range'][1]:g}"
+                      + (f" {r['unit']}" if r["unit"] else "") + (f" ({r['note']})" if r.get("note") else ""))
     n_signal = {}
     for s in cfg["samples"]:
         n, name = s["normalization"], s["name"]
@@ -1322,6 +1929,23 @@ def write_overview(model, figdir):
     return paths
 
 
+def _record_fits(outdir, info):
+    """Add the written model's per-process kind and fit status (function, fit_status, chi2, ndf, params, at_limit, fit_range)
+    to the treatment of each process in info (-> config_builder.json)."""
+    try:
+        with open(os.path.join(outdir, "model.json")) as f:
+            written = json.load(f)["channels"]
+    except (OSError, ValueError, KeyError):
+        return
+    for ch, d in info["channels"].items():
+        for p, treat in d.get("treatment", {}).items():
+            w = written.get(ch, {}).get("processes", {}).get(p)
+            if w:
+                treat["written_kind"] = w.get("kind")
+                if "fit" in w:
+                    treat["fit"] = w["fit"]
+
+
 def _dropped_processes(outdir, info):
     """[{channel, process, yield}] of the enabled processes that are not in the written card (no expected events in the
     channel window; mu2ecombine drops them)."""
@@ -1364,6 +1988,7 @@ def build(outdir, config="", **overrides):
         figdir = os.path.join(outdir, "figures")
         figures = sorted(os.path.join(figdir, f) for f in os.listdir(figdir) if f.endswith(".png")) if os.path.isdir(figdir) else []
     info["plots"] = plots
+    _record_fits(outdir, info)
     dropped = _dropped_processes(outdir, info)
     if dropped:
         info["dropped_processes"] = dropped
