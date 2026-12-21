@@ -11,6 +11,9 @@ Parameters of `submit` (`params`, a flat JSON object: study keys + the step's fi
   input_param   builder parameter that receives the step's input files, default "hist_files"
   build_params  extra builder parameters as one string "k=v;k=v" (',' separates if there is no ';')
   timeout_s     kill the job after this many seconds (default 3600)
+  combine_args  extra Combine command-line arguments as one string, shlex-split (e.g. "--noFitAsimov --rAbsAcc 0.001"); applied
+                to the task's own options (a user option replaces the task's own occurrence; --freezeParameters/--setParameters merge) and recorded in the result metadata (`extra_args`) and
+                the job log. Same as the task parameter extra_args (both given: extra_args first); never sent to the builder.
   anything else a task parameter when the task declares one of that name (cl, expect_signal, jobs, ...), else a builder
                 parameter (numbers, e.g. window_lo, signal_scale). A name that is both goes to the task.
 Input files: the FileRefs in `files` (the study's declared files) then `inputs` (the outputs of the step's files_from steps)
@@ -32,13 +35,13 @@ import time
 from urllib.parse import unquote, urlparse
 
 from . import __version__, env
-from .tasks import TASKS, ParamError
+from .tasks import COMBINE_ARGS_ALIAS, TASKS, ParamError
 
 VERSION = __version__
 POLL_MS = 2000
 DEFAULT_TIMEOUT_S = 3600.0
 STATES = ("working", "completed", "failed", "cancelled")
-RESERVED = ("task", "builder", "input_param", "build_params", "timeout_s")
+RESERVED = ("task", "builder", "input_param", "build_params", "timeout_s", "combine_args")
 _FILE_KINDS = {".root": "root", ".json": "json", ".txt": "text", ".log": "text", ".png": "png", ".pdf": "pdf", ".csv": "text"}
 
 
@@ -108,6 +111,7 @@ def split_params(params):
         raise ValueError("statkit: params['builder'] (the model builder file) is required")
     input_param = str(p.pop("input_param", "hist_files"))
     extra = p.pop("build_params", "") or ""
+    combine_args = p.pop(COMBINE_ARGS_ALIAS, None)
     timeout_s = float(p.pop("timeout_s", DEFAULT_TIMEOUT_S))
     if not (timeout_s > 0 and math.isfinite(timeout_s)):
         raise ValueError(f"statkit: timeout_s must be a positive number, got {timeout_s!r}")
@@ -125,6 +129,12 @@ def split_params(params):
             task_params[k] = v
         else:
             build_params[k] = v
+    if combine_args not in (None, ""):
+        if spec.param("extra_args") is None:
+            raise ValueError(f"statkit: task {task!r} takes no Combine arguments (combine_args)")
+        if not isinstance(combine_args, str):
+            raise ValueError(f"statkit: combine_args must be a string, got {combine_args!r}")
+        task_params[COMBINE_ARGS_ALIAS] = combine_args
     try:
         spec.prepare(task_params)
     except ParamError as e:

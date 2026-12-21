@@ -11,7 +11,7 @@ import sys
 
 from . import __version__, builders, env, runner
 from .studies._common import result
-from .tasks import TASKS, ParamError, run_task
+from .tasks import TASKS, ParamError, merge_combine_args, run_task
 
 
 def _emit(res, path=None, quiet=False):
@@ -92,6 +92,11 @@ def cmd_run(args):
             params[k.strip()] = v.strip()
     except ParamError as e:
         return _emit(result("error", str(e)), args.json)
+    if args.combine_args:
+        try:
+            params["extra_args"] = merge_combine_args(params.get("extra_args", ""), *args.combine_args)
+        except ValueError as e:
+            return _emit(result("error", f"--combine-args: {e}"), args.json)
     workdir = args.out or os.path.join(os.getcwd(), f"mu2estat_{args.task}")
     model = args.model
     if args.builder:
@@ -136,6 +141,9 @@ def make_parser():
     s.add_argument("--builder", help="build the model first with this builder (into <out>/model)")
     s.add_argument("--build-param", action="append", help="builder parameter name=value (with --builder)")
     s.add_argument("--param", action="append", help="task parameter name=value (repeatable; see `describe`)")
+    s.add_argument("--combine-args", action="append", metavar="'ARGS'",
+                   help="extra Combine arguments as one quoted string, e.g. --combine-args '--noFitAsimov --rAbsAcc 0.001' "
+                        "(repeatable; a given option replaces the task's own occurrence of it)")
     s.add_argument("--out", help="work directory (default: ./mu2estat_<task>)")
     s.add_argument("--json", help="write the result contract to this file")
     s.set_defaults(func=cmd_run)

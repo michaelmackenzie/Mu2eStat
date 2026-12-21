@@ -48,6 +48,22 @@ res = run_task("limits", model, "out/limits", {"cl": 0.95})
 print(res["metadata"]["limit_exp_0"])
 ```
 
+Extra Combine command-line arguments (for example `--noFitAsimov`, `--rAbsAcc 0.001 --rRelAcc 0.001`,
+`--freezeParameters a,b`) can be given to every task, in three equivalent forms:
+
+```bash
+python -m mu2estat run limits --model out/model --combine-args '--noFitAsimov --rAbsAcc 0.001 --rRelAcc 0.001'   # CLI, repeatable
+run_task("limits", model, "out/limits", {"extra_args": "--noFitAsimov"})      # Python; "combine_args" is accepted as an alias
+# statkit / MCP params: {"task": "limits", "combine_args": "--noFitAsimov --rAbsAcc 0.001"}
+```
+
+The string is split with shell quoting rules and applied to the task's own options (which are unchanged): Combine rejects most
+options given twice, so a user option replaces the task's own occurrence of it (e.g. `--rAbsAcc`, `--cminDefaultMinimizerStrategy`)
+and goes last; `--freezeParameters` and `--setParameters` are merged with the task's list (the model's own frozen parameters stay
+frozen) and `--X-rtd` is added; any other option is appended. Several `--combine-args` are joined in order. `bias_test` applies
+them to both the generation and the fit (after `gen_args`/`fit_args`). The final command line is the first line of each Combine
+log (`<workdir>/logs`), and the arguments are recorded as `extra_args` in `result.json` and the result `metadata`.
+
 Task parameters from the command line are strings, coerced to the types in the task spec; builder parameters are coerced to
 the types of the builder's defaults. `--model` accepts a model directory (with `combined.txt`), a datacard or a workspace.
 
@@ -126,7 +142,8 @@ called, and a second start flag would only be one more thing to forget.)
   `params` is flat: `builder` (model builder file, required), `task` (default `limits`), `input_param` (builder parameter
   that gets the input files, default `hist_files`), `build_params` (`"k=v;k=v"`), `timeout_s` (default 3600), and anything
   else: a task parameter if the task declares one of that name (`cl`, `expect_signal`, `jobs`, ...), otherwise a builder
-  parameter (e.g. `window_lo`). `files` + `inputs` (Mu2eBO FileRefs; `inputs` are the outputs of `files_from` steps) reach the
+  parameter (e.g. `window_lo`); `combine_args` (one string, shlex-split) adds Combine arguments to the task's Combine calls and is
+  never sent to the builder. `files` + `inputs` (Mu2eBO FileRefs; `inputs` are the outputs of `files_from` steps) reach the
   builder comma-joined in `input_param`: `file://` as a local path, `root://` unchanged.
 - **status(handle)**: `{state: working|completed|failed|cancelled, message, poll_ms, progress: null}`.
 - **results(handle)**: `{metrics, files, metadata}`; `metrics` are the task's declared metrics (`list_tasks`) that the run

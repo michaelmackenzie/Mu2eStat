@@ -48,6 +48,8 @@ def study(func):
         except Exception as e:
             res = result("error", f"{type(e).__name__}: {e}", traceback=traceback.format_exc().splitlines()[-6:])
         res["metadata"].setdefault("task", func.__name__)
+        if kwargs.get("extra_args"):
+            res["metadata"].setdefault("extra_args", kwargs["extra_args"])   # user-given Combine arguments (also in the log)
         try:
             path = os.path.join(workdir, "result.json")
             runner.write_json(path, res)
@@ -126,6 +128,41 @@ def workspace_for(info, workdir, name="model", timeout=300):
 
 def split_args(text):
     return shlex.split(text) if isinstance(text, str) else list(text or ())
+
+
+MERGED_OPTIONS = ("--freezeParameters", "--setParameters")   # values are joined with ',' when the user repeats the option
+REPEATABLE_OPTIONS = ("--X-rtd",)                             # the user's occurrences are added to the defaults
+
+
+def _option_groups(tokens):
+    """[[option name or None, option token, values...]]: each option with the values that follow it."""
+    out = []
+    for t in tokens:
+        if (t.startswith("-") and not re.fullmatch(r"-\d[\d.eE+-]*", t)) or not out:
+            out.append([t.split("=", 1)[0] if t.startswith("-") else None, t])
+        else:
+            out[-1].append(t)
+    return out
+
+
+def apply_extra(args, extra):
+    """`args` with the user's extra Combine arguments applied. Combine rejects most options given twice, so a user option
+    replaces the same option (and its values) of `args` and goes last; --freezeParameters and --setParameters are merged
+    into the existing option (comma-joined, so the model's own frozen parameters stay frozen), and --X-rtd is added."""
+    groups = _option_groups([str(a) for a in args])
+    for g in _option_groups([str(a) for a in extra]):
+        name = g[0]
+        same = [x for x in groups if name is not None and x[0] == name]
+        if name in REPEATABLE_OPTIONS or not same:
+            groups.append(g)
+        elif name in MERGED_OPTIONS:
+            vals = [v for x in same + [g] for t in x[2:] for v in t.split(",")]
+            same[0][2:] = [",".join(dict.fromkeys(v for v in vals if v))]
+            for x in same[1:]:
+                groups.remove(x)
+        else:
+            groups = [x for x in groups if x[0] != name] + [g]
+    return [t for g in groups for t in g[1:]]
 
 
 def fit_options(info, accuracy=True):

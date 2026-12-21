@@ -12,7 +12,7 @@ import numpy as np
 
 from .. import runner
 from . import _plots
-from ._common import StudyError, need_ok, resolve_model, result, split_args, study, workspace_for
+from ._common import StudyError, apply_extra, need_ok, resolve_model, result, split_args, study, workspace_for
 
 # Not MINIMIZER_multiMin_maskConstraints: masking the constraints during the loop over functions leaves an NLL offset
 # behind whenever the parameters change, which accumulates over the points of the profiled-index scan.
@@ -98,7 +98,7 @@ def envelope_scan(model, workdir, index="", npdfs=0, r_range=None, points=20, ex
     ws = workspace_for(info, workdir, timeout=timeout)
     lo, hi = info.poi_range
     rr = abs(float(r_range)) if r_range else hi
-    grid = ["--algo", "grid", "--points", str(int(points)), "--rMin", repr(-rr), "--rMax", repr(rr)] + SCAN_OPTIONS + split_args(extra_args)
+    grid = ["--algo", "grid", "--points", str(int(points)), "--rMin", repr(-rr), "--rMax", repr(rr)] + SCAN_OPTIONS
     files, errors = [], []
     scans = []
     for i in range(n):
@@ -107,7 +107,8 @@ def envelope_scan(model, workdir, index="", npdfs=0, r_range=None, points=20, ex
         freeze = [index]
         if fparams and len(fparams) == n:
             freeze += [p for j, ps in enumerate(fparams) if j != i for p in ps if p not in fparams[i]]
-        r = runner.run_combine(ws, "MultiDimFit", grid + ["--setParameters", f"{index}={i}", "--freezeParameters", ",".join(freeze)],
+        r = runner.run_combine(ws, "MultiDimFit", apply_extra(grid + ["--setParameters", f"{index}={i}", "--freezeParameters", ",".join(freeze)],
+                                                                  split_args(extra_args)),
                                f"envelope_pdf{i}", workdir, timeout)
         need_ok(r, f"scan with function {i}")
         scans.append(read_scan(r.root_file))

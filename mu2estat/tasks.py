@@ -7,6 +7,7 @@ and always returns the result contract `{status, files, message, metadata}` (it 
 
 import inspect
 import os
+import shlex
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -16,8 +17,22 @@ from .studies._common import result
 KINDS = ("number", "int", "text", "bool")
 
 
+COMBINE_ARGS_ALIAS = "combine_args"
+
+
 class ParamError(ValueError):
     pass
+
+
+def merge_combine_args(*parts):
+    """One shell-quoted string from strings and/or lists of extra Combine arguments (in the order given)."""
+    toks = []
+    for part in parts:
+        if isinstance(part, (list, tuple)):
+            toks += [str(t) for t in part]
+        elif part:
+            toks += shlex.split(str(part))
+    return shlex.join(toks)
 
 
 @dataclass(frozen=True)
@@ -84,10 +99,18 @@ class TaskSpec:
         """Validate and coerce raw parameters (dict of str/values) -> kwargs for the study function."""
         out = {}
         for k, v in (raw or {}).items():
+            if k == COMBINE_ARGS_ALIAS and self.param("extra_args") is not None:
+                continue
             p = self.param(k)
             if p is None:
                 raise ParamError(f"unknown parameter '{k}' for task {self.name}; available: {[q.name for q in self.params]}")
             out[k] = p.coerce(v)
+        if COMBINE_ARGS_ALIAS in (raw or {}):
+            try:
+                extra = merge_combine_args(out.get("extra_args", ""), raw[COMBINE_ARGS_ALIAS])
+            except ValueError as e:
+                raise ParamError(f"parameter {COMBINE_ARGS_ALIAS}: {e}") from e
+            out["extra_args"] = self.param("extra_args").coerce(extra)
         return out
 
     def to_dict(self):
@@ -102,6 +125,8 @@ class TaskSpec:
         props = {"model": {"type": "string", "description": "model directory, datacard or workspace"},
                  "workdir": {"type": "string", "description": "output directory"}}
         props.update({p.name: p.schema() for p in self.params})
+        if "extra_args" in props:
+            props[COMBINE_ARGS_ALIAS] = {"type": "string", "description": "alias of extra_args"}
         return {"type": "object", "properties": props, "required": ["model"], "additionalProperties": False}
 
 
@@ -114,7 +139,8 @@ R_MIN = _p("r_min", "lower bound of the signal strength (default: the model's PO
 R_MAX = _p("r_max", "upper bound of the signal strength (default: the model's POI range)")
 SETP = _p("set_parameters", "extra Combine --setParameters, e.g. 'a=1,b=2'", "text", "")
 FREEZE = _p("freeze", "parameters/groups to freeze (comma list; 'allConstrainedNuisances' for statistics only)", "text", "")
-EXTRA = _p("extra_args", "extra Combine arguments, quoted as one string", "text", "")
+EXTRA = _p("extra_args", "extra Combine arguments, quoted as one string (shell quoting), applied to the task's own options (a user "
+           "option replaces the task's occurrence of it); also accepted as 'combine_args'", "text", "")
 TIMEOUT = _p("timeout", "timeout of each Combine call [s]", "int", 300, minimum=1)
 
 LIMIT_METRICS = ("limit_obs", "limit_exp_m2", "limit_exp_m1", "limit_exp_0", "limit_exp_p1", "limit_exp_p2")
@@ -159,6 +185,8 @@ TASKS = {t.name: t for t in (
               _p("err_mode", "error used for the pull", "text", "asymmetric", choices=("asymmetric", "symmetric", "hi", "lo")),
               _p("gen_params", "--setParameters of the generation", "text", ""), _p("fit_params", "--setParameters of the fit", "text", ""),
               _p("gen_args", "extra Combine arguments of the generation", "text", ""), _p("fit_args", "extra Combine arguments of the fit", "text", ""),
+              _p("extra_args", "extra Combine arguments of both the generation and the fit (after gen_args/fit_args); "
+                 "also accepted as 'combine_args'", "text", ""),
               FREEZE, TIMEOUT),
              ("pull_mean", "pull_width", "pull_mean_err", "pull_width_err", "r_bias", "r_mean", "n_good", "n_toys")),
     TaskSpec("envelope_scan", "Signal-strength likelihood scans for each function of a discretely profiled envelope and the profiled index.",

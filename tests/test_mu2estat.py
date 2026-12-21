@@ -166,7 +166,7 @@ class TestRegistry(unittest.TestCase):
             self.assertTrue(t.description and t.metrics)
             schema = t.input_schema()
             self.assertEqual(schema["required"], ["model"])
-            self.assertEqual(set(schema["properties"]) - {"model", "workdir"}, {p.name for p in t.params})
+            self.assertEqual(set(schema["properties"]) - {"model", "workdir", "combine_args"}, {p.name for p in t.params})
             json.dumps(t.to_dict())
 
     def test_parameter_validation(self):

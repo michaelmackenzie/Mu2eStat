@@ -3,7 +3,7 @@
 import os
 
 from .. import runner
-from ._common import (MAX_ASIMOV_MISMATCH, fit_options, freeze_args, need_ok, poi_args, resolve_model, result, split_args,
+from ._common import (MAX_ASIMOV_MISMATCH, apply_extra, fit_options, freeze_args, need_ok, poi_args, resolve_model, result, split_args,
                       study, workspace_for)
 
 LIMIT_KEYS = ("limit_obs", "limit_exp_m2", "limit_exp_m1", "limit_exp_0", "limit_exp_p1", "limit_exp_p2")
@@ -24,7 +24,7 @@ def asymptotic_limits(info, ws, name, workdir, cl=0.90, data="asimov", r_min=Non
         raise ValueError(f"data must be asimov, blind or observed, not {data!r}")
     sets = [s for s in (set_parameters,) if s]
     args += (["--setParameters", ",".join(sets)] if sets else [])
-    args += freeze_args(info, freeze) + list(extra) + split_args(extra_args)
+    args = apply_extra(args + freeze_args(info, freeze) + list(extra), split_args(extra_args))
     r = runner.run_combine(ws, "AsymptoticLimits", args, name, workdir, timeout)
     values = {}
     if r.ok:

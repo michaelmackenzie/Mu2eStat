@@ -103,6 +103,18 @@ class TestKit(unittest.TestCase):
         with self.assertRaises(ValueError):
             kit.split_params({"builder": TOY, "cl": 7})        # task parameter out of range
 
+    def test_combine_args_routing(self):
+        """combine_args is declared: it goes to the task (as extra_args), never to the builder."""
+        task, _, _, tp, bp, _ = kit.split_params({"builder": TOY, "task": "limits", "combine_args": "--noFitAsimov --rAbsAcc 0.001"})
+        self.assertEqual(tp, {"combine_args": "--noFitAsimov --rAbsAcc 0.001"})
+        self.assertNotIn("combine_args", bp)
+        job = {"name": "x", "files": [], "inputs": [], "params": {"builder": TOY, "task": "significance",
+                                                                  "combine_args": "--freezeParameters a,b"}}
+        self.assertIn("combine_args=--freezeParameters a,b", kit._cli_args(job, "/o")[0])
+        self.assertIn("combine_args", kit.describe()["params"])
+        with self.assertRaises(ValueError):
+            kit.split_params({"builder": TOY, "combine_args": "--bad 'unterminated"})
+
     def test_check(self):
         r = call("check", {"name": "n", "params": {"builder": "/no/such.py"}, "files": [], "inputs": []})
         self.assertFalse(r["ok"])

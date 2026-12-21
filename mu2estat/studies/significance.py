@@ -3,7 +3,7 @@
 import math
 
 from .. import runner
-from ._common import fit_options, freeze_args, need_ok, poi_args, resolve_model, result, split_args, study, workspace_for
+from ._common import apply_extra, fit_options, freeze_args, need_ok, poi_args, resolve_model, result, split_args, study, workspace_for
 
 
 @study
@@ -36,7 +36,7 @@ def significance(model, workdir, signal_strength=1.0, data="asimov", r_min=None,
             args += ["-t", "-1", "--expectSignal", repr(s)]
         if set_parameters:
             args += ["--setParameters", set_parameters]
-        args += freeze_args(info, freeze) + split_args(extra_args)
+        args = apply_extra(args + freeze_args(info, freeze), split_args(extra_args))
         name = "significance" if tries == 0 else f"significance_r{tries}"
         r = runner.run_combine(ws, "Significance", args, name, workdir, timeout)
         need_ok(r, "combine Significance")

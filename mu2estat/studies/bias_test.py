@@ -7,7 +7,7 @@ import numpy as np
 
 from .. import runner
 from . import _plots
-from ._common import (BASE_BIAS_OPTIONS, StudyError, freeze_args, need_ok, resolve_model, result, split_args, study, workspace_for)
+from ._common import (BASE_BIAS_OPTIONS, apply_extra, StudyError, freeze_args, need_ok, resolve_model, result, split_args, study, workspace_for)
 
 
 def pull_summary(tree, r_true, err_mode="asymmetric", good_status=(0,)):
@@ -45,7 +45,7 @@ def pull_summary(tree, r_true, err_mode="asymmetric", good_status=(0,)):
 
 @study
 def bias_test(model, workdir, fit_model="", toys=100, seed=123456, expect_signal=0., r_range=None, err_mode="asymmetric",
-              gen_params="", fit_params="", gen_args="", fit_args="", freeze="", timeout=300):
+              gen_params="", fit_params="", gen_args="", fit_args="", extra_args="", freeze="", timeout=300):
     """Generate `toys` toys from `model` (at `expect_signal`), fit them with `fit_model` (default: the same model).
 
     Reports the pull (r - r_true)/error mean and width: `pull_mean`, `pull_width`, `r_bias`."""
@@ -61,7 +61,7 @@ def bias_test(model, workdir, fit_model="", toys=100, seed=123456, expect_signal
     gargs = ["-t", str(int(toys)), "--saveToys", "--expectSignal", repr(float(expect_signal)), "-s", str(int(seed))]
     if gen_params:
         gargs += ["--setParameters", gen_params]
-    gargs += freeze_args(gen, "") + split_args(gen_args)
+    gargs = apply_extra(gargs + freeze_args(gen, ""), split_args(gen_args) + split_args(extra_args))
     g = runner.run_combine(gen_ws, "GenerateOnly", gargs, "bias_gen", workdir, timeout)
     need_ok(g, "toy generation")
     n_toys_file = runner.count_toys(g.root_file)
@@ -69,7 +69,7 @@ def bias_test(model, workdir, fit_model="", toys=100, seed=123456, expect_signal
              "--skipBOnlyFit"] + BASE_BIAS_OPTIONS
     if fit_params:
         fargs += ["--setParameters", fit_params]
-    fargs += freeze_args(fit, freeze) + split_args(fit_args)
+    fargs = apply_extra(fargs + freeze_args(fit, freeze), split_args(fit_args) + split_args(extra_args))
     f = runner.run_combine(fit_ws, "FitDiagnostics", fargs, "bias_fit", workdir, timeout)
     need_ok(f, "toy fits")
     fd = os.path.join(workdir, "fitDiagnostics.bias_fit.root")
