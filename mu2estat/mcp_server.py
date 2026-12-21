@@ -27,7 +27,9 @@ Mu2eStat: statistical analysis with Combine for Mu2e. Chain: histograms (ROOT fi
 server) -> a model builder -> tasks that run Combine on the model.
 - A model builder is a Python file with build(outdir, **params) -> model directory; it uses mu2ecombine to write
   datacards, shapes and model.json. Use build_model(builder, params, out_dir), then describe_model(model_dir).
-  Without builder code, the generic builder mu2estat.config_builder builds from a JSON config; describe_config(config) lists
+  A builder is a file path or an importable module name. Without builder code, the generic builder
+  mu2estat.config_builder builds from a JSON config (params: config=<json> plus dotted overrides such as scale.cosmics);
+  describe_config(config) lists
   its samples and the override knobs (scale.<sample>, lnN.<name>, ...) and validate_config(config, overrides) checks a
   config and overrides before any run (no ROOT needed).
 - Tasks (list_tasks, describe_task) take a model (a model directory with combined.txt, a datacard or a workspace) or a
@@ -184,17 +186,43 @@ def describe_task(name):
     return d
 
 
+def _builder_arg(builder):
+    """A builder given as a file path or an importable dotted module name (as `load_builder`, the CLI and the kit):
+    -> (reference for --builder, None) or (None, error message)."""
+    from . import kit
+    if not isinstance(builder, str) or not builder:
+        return None, "builder is required: a builder file or an importable module name"
+    ref = kit._builder_ref(builder)
+    if kit._is_module(ref):
+        import importlib.util
+        try:
+            found = importlib.util.find_spec(ref) is not None
+        except (ImportError, ValueError):
+            found = False
+        if not found:
+            return None, f"builder not found: {builder} is neither an existing file nor an importable module"
+    elif not os.path.isfile(ref):
+        return None, f"builder file not found: {builder}"
+    return ref, None
+
+
 def build_model(builder, params=None, out_dir=None, overwrite=False, timeout=600):
+    """Build a model with `builder` (a .py file path or an importable dotted module name such as mu2estat.config_builder).
+    `params` are the builder parameters (dotted override keys of the config builder, e.g. {"config": "cfg.json",
+    "scale.cosmics": 1.2}, are passed as given); the model goes to out_dir."""
     out, err = resolve_out_dir(out_dir, "model", overwrite)
     if err:
         return result("error", err)
-    if not os.path.exists(builder):
-        return result("error", f"builder file not found: {builder}")
-    return _run_cli(["build", "--builder", os.path.abspath(builder), "--out", out] + _kv("--param", params),
+    ref, err = _builder_arg(builder)
+    if err:
+        return result("error", err)
+    return _run_cli(["build", "--builder", ref, "--out", out] + _kv("--param", params),
                     os.path.join(out + ".meta", "build.json"), timeout)
 
 
 def run_task(task, model=None, card=None, params=None, out_dir=None, builder=None, build_params=None, overwrite=False, timeout=1800):
+    """Run a task on a model (model/card) or on one built first by `builder` (a file path or a dotted module name such as
+    mu2estat.config_builder) with `build_params` (dotted override keys, e.g. {"config": "cfg.json", "scale.cosmics": 1.2})."""
     spec = TASKS.get(task)
     if spec is None:
         return result("error", f"unknown task '{task}'; available: {sorted(TASKS)}")
@@ -209,13 +237,15 @@ def run_task(task, model=None, card=None, params=None, out_dir=None, builder=Non
         model = os.path.abspath(os.path.expanduser(model))
         if not os.path.exists(model):
             return result("error", f"model not found: {model}")
-    elif not os.path.exists(builder):
-        return result("error", f"builder file not found: {builder}")
+    else:
+        builder, err = _builder_arg(builder)
+        if err:
+            return result("error", err)
     out, err = resolve_out_dir(out_dir, task, overwrite)
     if err:
         return result("error", err)
     args = ["run", task, "--out", out] + _kv("--param", params)
-    args += ["--model", model] if model else ["--builder", os.path.abspath(builder)] + _kv("--build-param", build_params)
+    args += ["--model", model] if model else ["--builder", builder] + _kv("--build-param", build_params)
     cores = (params or {}).get("jobs", 1)
     try:
         cores = int(cores)
