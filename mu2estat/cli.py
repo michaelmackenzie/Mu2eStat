@@ -1,4 +1,4 @@
-"""Command line: python -m mu2estat {list,describe,env,build,run,serve}.
+"""Command line: python -m mu2estat {list,describe,env,build,run,describe-config,validate-config,serve}.
 
 Every command that does work can write the result contract as JSON (--json); the exit status is 0 for status 'success'
 and 1 otherwise, so a workflow can use either. The MCP server (mcp_server.py, `serve`) wraps the same commands.
@@ -110,6 +110,46 @@ def cmd_run(args):
     return _emit(res, args.json)
 
 
+def _write_or_print(obj, path):
+    text = json.dumps(obj, indent=1, default=str)
+    if path:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text + "\n")
+    else:
+        print(text)
+
+
+def cmd_describe_config(args):
+    """Knobs and structure of a config-builder JSON file (no ROOT needed); exit 1 if the config has problems."""
+    from . import config_builder
+    d = config_builder.describe_config(args.config)
+    _write_or_print(d, args.json)
+    for p in d["problems"]:
+        print(f"PROBLEM: {p}", file=sys.stderr)
+    return 1 if d["problems"] else 0
+
+
+def cmd_validate_config(args):
+    """Validate a config-builder JSON file and key=value overrides against it (no ROOT needed); exit 1 on problems."""
+    from . import config_builder
+    ov = {}
+    for item in args.overrides:
+        if "=" not in item:
+            print(f"override {item!r} is not of the form key=value", file=sys.stderr)
+            return 2
+        k, v = item.split("=", 1)
+        ov[k.strip()] = v.strip()
+    rep = config_builder.validate_report(args.config, ov)
+    if args.json:
+        _write_or_print(rep, args.json)
+    elif rep["ok"]:
+        print(f"OK: {args.config} with {len(ov)} override(s)")
+    for p in rep["problems"]:
+        print(f"PROBLEM: {p}", file=sys.stderr)
+    return 0 if rep["ok"] else 1
+
+
 def cmd_serve(args):
     from .mcp_server import main as serve
     return serve(["--transport", args.transport, "--host", args.host, "--port", str(args.port)])
@@ -147,6 +187,15 @@ def make_parser():
     s.add_argument("--out", help="work directory (default: ./mu2estat_<task>)")
     s.add_argument("--json", help="write the result contract to this file")
     s.set_defaults(func=cmd_run)
+    s = sub.add_parser("describe-config", help="list the samples, channels and override knobs of a config_builder JSON file")
+    s.add_argument("config", help="config JSON file (schema mu2estat.config_builder/1)")
+    s.add_argument("--json", metavar="PATH", help="write the JSON here instead of printing it")
+    s.set_defaults(func=cmd_describe_config)
+    s = sub.add_parser("validate-config", help="validate a config_builder JSON file and overrides (exit 1 on problems)")
+    s.add_argument("config")
+    s.add_argument("overrides", nargs="*", help="key=value overrides to check, e.g. scale.cosmics=1.2")
+    s.add_argument("--json", metavar="PATH", help="write {ok, problems, message} here instead of printing")
+    s.set_defaults(func=cmd_validate_config)
     s = sub.add_parser("serve", help="start the MCP server (stdio by default; needs fastmcp)")
     s.add_argument("--transport", choices=("stdio", "http", "streamable-http"), default="stdio")
     s.add_argument("--host", default="127.0.0.1")
