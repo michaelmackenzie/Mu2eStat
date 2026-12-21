@@ -198,6 +198,9 @@ class Model:
         self.channels = {}
         self.nuisances = []          # lnN and generated shape shifts, in order
         self.rate_params = []        # (name, processes, channels, init, range)
+        self.frozen = []             # names of the rate parameters frozen in the card ('nuisance edit freeze')
+        self.header = []             # comment lines (without '#') at the top of every card: a list, or a function of the
+                                     # built results {channel: ChannelResult} returning one
         self.params = {}             # name -> (mean, sigma)
         self.groups = {}             # name -> [nuisances]
         self.mcstats = {"enabled": True, "auto": False, "threshold": 10., "min_rel": 1e-4}
@@ -234,9 +237,13 @@ class Model:
         self.nuisances.append(_Nuisance(name, "shift", processes, channels, group, shift=shift, stretch=stretch,
                                         about=about, axis=axis))
 
-    def rate_param(self, name, processes, channels="*", init=1., range=(0., 10.)):
-        """A free normalization factor shared by the selected processes (e.g. constrained by a control region)."""
+    def rate_param(self, name, processes, channels="*", init=1., range=(0., 10.), frozen=False):
+        """A free normalization factor shared by the selected processes (e.g. constrained by a control region).
+        frozen: the card also holds `nuisance edit freeze <name>` (after all other lines), so the parameter stays at its
+        value unless a fit command line unfreezes it; scan it with --setParameters name=value."""
         self.rate_params.append((name, processes, channels, float(init), tuple(range)))
+        if frozen and name not in self.frozen:
+            self.frozen.append(name)
 
     def param(self, name, mean=0., sigma=1.):
         """A Gaussian constraint on a parameter of your own PDFs (Combine 'param'). A Fit keeps such parameters at
@@ -300,8 +307,9 @@ class Model:
             self._check_counting(results)
             os.makedirs(outdir, exist_ok=True)
         ids = self._process_ids(results)
-        cards = {name: self._card([r], ids, shapes) for name, r in results.items()}
-        cards["combined"] = self._card(list(results.values()), ids, shapes)
+        header = list(self.header(results) if callable(self.header) else self.header)
+        cards = {name: self._card([r], ids, shapes, header) for name, r in results.items()}
+        cards["combined"] = self._card(list(results.values()), ids, shapes, header)
         for name, card in cards.items():
             card.write(os.path.join(outdir, f"{name}.txt"))
         summary = self._summary(results, ids)
@@ -436,8 +444,9 @@ class Model:
                 raise ModelError(f"channel {ch}: {', '.join(shaped)} are shape uncertainties; a counting card needs "
                                  "rate (lnN) uncertainties")
 
-    def _card(self, results, ids, shapes=True):
-        card = Datacard(f"Combine model '{self.name}' written by mu2ecombine; paths are relative to this file")
+    def _card(self, results, ids, shapes=True, header=()):
+        card = Datacard("\n".join(list(header) + [f"Combine model '{self.name}' written by mu2ecombine; paths are relative "
+                                                  "to this file"]))
         effects = {}   # nuisance -> {"lnN": {(ch, p): text}, "shape": {(ch, p): text}, "ws": set}
         for r in results:
             ch = r.channel.name
@@ -493,6 +502,9 @@ class Model:
             for r in results:
                 if r.mode == "binned":
                     card.extra.append(f"{r.channel.name} autoMCStats {self.mcstats['threshold']:g}")
+        in_card = {name for name, procs, chans, _, _ in self.rate_params for r in results for p in r.processes
+                   if matches(r.channel.name, chans) and matches(p, procs)}
+        card.extra += [f"nuisance edit freeze {name}" for name in self.frozen if name in in_card]
         if not results:
             raise ModelError("the model has no channels")
         return card
