@@ -18,6 +18,8 @@ Parameters of `submit` (`params`, a flat JSON object: study keys + the step's fi
                 parameter (numbers, e.g. window_lo, signal_scale). A name that is both goes to the task.
 Input files: the FileRefs in `files` (the study's declared files) then `inputs` (the outputs of the step's files_from steps)
 are given to the builder, comma-joined, as parameter `input_param`: a file:// uri as its local path, a root:// uri unchanged.
+For `mu2estat.config_builder` the kit also sets `inputs_param` to `input_param`, and the config's samples take those files
+through `"input": "<pattern>"` (docs/config_builder.md, "Inputs from a workflow step"); `check` verifies the match.
 Metrics returned by `results`: the task's declared metrics (tasks.TASKS[task].metrics) that the run produced as finite
 numbers. `significance_exp` / `pvalue_exp` (and `significance_obs` / `pvalue_obs`) are metrics of the `significance` task
 (`task: significance`, `signal_strength`, `data`); the `limits` task does not produce them. A declared metric the run did not produce is left out (Mu2eBO then fails the step by name).
@@ -164,6 +166,8 @@ def _cli_args(job, out_dir):
     files = input_files(job["files"], job["inputs"])
     if files:
         bp[input_param] = ",".join(files)
+        if builder == CONFIG_BUILDER:
+            bp.setdefault("inputs_param", input_param)     # the config builder reads the files from the parameter the kit used
     return (["run", task, "--out", out_dir, "--builder", builder] + _kv("--param", task_params) + _kv("--build-param", bp),
             int(float(task_params.get("jobs", 1) or 1)))
 
@@ -381,13 +385,17 @@ def check(name, params, files=None, inputs=None):
     elif not os.path.isfile(builder):
         return {"ok": False, "message": f"statkit: builder file not found: {builder}"}
     if builder == CONFIG_BUILDER:
-        # config problems and unknown override keys fail here, before a job exists. The input-files parameter is not an
-        # override (the config names its own files), so it is not checked.
+        # config problems and unknown override keys fail here, before a job exists; every input-fed sample must find its
+        # input files and every input file a sample (the builder's own resolver).
         from . import config_builder
         ov = {k: v for k, v in build_params.items() if k not in (input_param, "config")}
+        ov.setdefault("inputs_param", input_param)
         rep = config_builder.validate_report(build_params.get("config", ""), ov)
         if not rep["ok"]:
             return {"ok": False, "message": "statkit: invalid config_builder request: " + "; ".join(rep["problems"])}
+        rep = config_builder.check_inputs(build_params["config"], input_files(files, inputs), ov)
+        if not rep["ok"]:
+            return {"ok": False, "message": "statkit: config_builder inputs: " + rep["message"]}
     missing = [p for p in input_files(files, inputs) if not p.startswith("root://") and not os.path.isfile(p)]
     if missing:
         return {"ok": False, "message": f"statkit: input file(s) not found: {missing[:3]}"}
