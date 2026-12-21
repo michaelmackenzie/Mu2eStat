@@ -5,4 +5,4 @@ on them and wraps the usual studies (limits, significance, scans, bias tests) as
 `{status, files, message, metadata}`. Run `python -m mu2estat list`.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
