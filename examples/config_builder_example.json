@@ -1,0 +1,52 @@
+{
+  "schema": "mu2estat.config_builder/1",
+  "name": "example_search",
+  "description": "Signal region + DIO control region. ALL NUMBERS (POT, rates, exposure, uncertainties) ARE PLACEHOLDERS: replace them with your analysis' values.",
+  "hist_dir": "",
+  "poi": {"range": [0, 1000]},
+  "samples": [
+    {"name": "signal", "title": "Signal", "signal": true,
+     "files": ["ConvAna.cnv_ana.signal.root"],
+     "normalization": {"method": "ngen", "npot": 1.0e18, "rate": 1.0e-14}},
+    {"name": "dio", "title": "DIO",
+     "files": ["ConvAna.cnv_ana.dio.root"],
+     "normalization": {"method": "ngen", "npot": 1.0e18, "rate": 3.0e-3}},
+    {"name": "cosmics", "title": "Cosmic rays",
+     "files": ["ConvAna.cnv_ana.cosmics.root"],
+     "normalization": {"method": "livetime", "exposure": 1.0e6}},
+    {"name": "rpc", "title": "RPC", "enabled": false,
+     "files": ["ConvAna.cnv_ana.rpc.root"],
+     "normalization": {"method": "ngen", "npot": 1.0e18, "rate": 1.0e-5}}
+  ],
+  "channels": [
+    {"name": "sr", "hist": "trk_40/obs",
+     "observable": {"name": "p_sr", "lo": 100.0, "hi": 106.0, "bin_width": 0.5, "title": "p [MeV/c]"},
+     "processes": [
+       {"sample": "signal",
+        "variations": [{"name": "signal_scale_syst", "up": "sys_40/obs_1", "down": "sys_40/obs_2"}]},
+       {"sample": "dio"},
+       {"sample": "cosmics"},
+       {"sample": "rpc"}
+     ]},
+    {"name": "cr", "hist": "trk_50/obs", "fixed_window": true,
+     "observable": {"name": "p_cr", "lo": 80.0, "hi": 95.0, "bin_width": 1.0, "title": "p [MeV/c]"},
+     "processes": [
+       {"sample": "dio"},
+       {"sample": "cosmics"}
+     ]}
+  ],
+  "rate_params": [
+    {"name": "dio_norm", "processes": ["dio"], "init": 1.0, "range": [0.0, 10.0]}
+  ],
+  "uncertainties": {
+    "lnN": [
+      {"name": "cosmics_norm", "kappa": 1.3, "processes": ["cosmics"]},
+      {"name": "rpc_norm", "kappa": 1.5, "processes": ["rpc"]},
+      {"name": "signal_eff", "kappa": 1.05, "processes": ["signal"]}
+    ],
+    "shape_shift": [
+      {"name": "momentum_scale", "shift": 0.1, "processes": ["signal", "dio"], "channels": ["sr"]}
+    ],
+    "mc_stats": false
+  }
+}
