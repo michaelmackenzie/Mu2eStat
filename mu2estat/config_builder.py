@@ -474,6 +474,108 @@ def validate(config, overrides=None):
 
 
 #-----------------------------------------------------------------------------------------------------------------------
+# Discovery: what can be varied for this config (no ROOT needed)
+
+def _knob(key, kind, value, meaning, touches, **extra):
+    return dict(key=key, type=kind, value=value, meaning=meaning, touches=touches, **extra)
+
+
+def describe_config(config):
+    """Describe a config (path or dict) without reading any ROOT file: samples, channels, uncertainties and the `knobs`,
+    i.e. every flat override key that is valid for THIS config, with its type, the value the config has now and what it
+    touches. Knobs that make no sense here are not listed (`exposure.<s>` only for livetime samples, `npot.<s>`/`rate.<s>`
+    only for ngen samples, `expected.<s>` only for expected samples, `signal_scale` only if there is a signal, ...).
+    `problems` is the list validate_config() returns; if it is not empty, only `problems` (and `name` if known) is set."""
+    if isinstance(config, dict):
+        cfg = config
+    else:
+        try:
+            with open(config) as f:
+                cfg = json.load(f)
+        except (OSError, ValueError) as e:
+            return dict(schema=SCHEMA, problems=[f"cannot read config {config}: {e}"], knobs=[])
+    problems = validate_config(cfg)
+    if problems:
+        return dict(schema=SCHEMA, name=cfg.get("name") if isinstance(cfg, dict) else None, problems=problems, knobs=[])
+
+    knobs, samples = [], []
+    for s in cfg["samples"]:
+        n, norm = s["name"], s["normalization"]
+        method = norm["method"]
+        enabled = s.get("enabled", True)
+        files = s["files"] if isinstance(s["files"], list) else [s["files"]]
+        nums = {k: v for k, v in norm.items() if k != "method"}
+        samples.append(dict(name=n, signal=bool(s.get("signal", False)), enabled=enabled, normalization=method, numbers=nums,
+                            files_mode=s.get("files_mode", "parts" if method == "livetime" else "pooled"),
+                            n_files=len(files), scale=s.get("scale", 1.)))
+        knobs.append(_knob(f"scale.{n}", "float", s.get("scale", 1.), "multiplies this sample's weight (>= 0)", f"sample {n}"))
+        knobs.append(_knob(f"enable.{n}", "bool", enabled, "switch the sample (and its lnN/rate-param entries) on or off",
+                           f"sample {n}"))
+        if method == "livetime":
+            knobs.append(_knob(f"exposure.{n}", "float", norm["exposure"], "exposure in seconds the sample is normalized to (> 0)",
+                               f"sample {n}", unit="s"))
+        elif method == "ngen":
+            knobs.append(_knob(f"npot.{n}", "float", norm["npot"], "protons on target of the normalization (> 0)", f"sample {n}"))
+            knobs.append(_knob(f"rate.{n}", "float", norm["rate"], "rate per POT of the normalization (> 0)", f"sample {n}"))
+        else:
+            knobs.append(_knob(f"expected.{n}", "float", norm["events"], "expected events of the full dataset (> 0)", f"sample {n}"))
+
+    channels = []
+    for ch in cfg["channels"]:
+        o = ch["observable"]
+        channels.append(dict(name=ch["name"], hist=ch["hist"], observable=o["name"], window=[o["lo"], o["hi"]],
+                             bin_width=o["bin_width"], fixed_window=bool(ch.get("fixed_window", False)),
+                             processes=[p.get("name", p["sample"]) for p in ch["processes"]]))
+        for key, val, what in (("window_lo", o["lo"], "lower edge of the observable window"),
+                               ("window_hi", o["hi"], "upper edge of the observable window"),
+                               ("bin_width", o["bin_width"], "bin width (must divide the window)")):
+            knobs.append(_knob(f"{key}.{ch['name']}", "float", val, what, f"channel {ch['name']}"))
+    free = [c["name"] for c in channels if not c["fixed_window"]]
+    if free:
+        for key, what in (("window_lo", "lower window edge"), ("window_hi", "upper window edge"), ("bin_width", "bin width")):
+            knobs.append(_knob(key, "float", None, f"{what} of every channel that is not fixed_window (value: per channel)",
+                               "channels " + ", ".join(free)))
+    sig = [s["name"] for s in samples if s["signal"]]
+    live = [s["name"] for s in samples if s["normalization"] == "livetime"]
+    if sig:
+        knobs.append(_knob("signal_scale", "float", 1., "multiplies every signal sample (>= 0)", "samples " + ", ".join(sig)))
+    if live:
+        knobs.append(_knob("livetime_scale", "float", 1., "multiplies every livetime-normalized sample (>= 0), e.g. the cosmics",
+                           "samples " + ", ".join(live)))
+
+    unc = cfg.get("uncertainties", {})
+    lnN = []
+    for x in unc.get("lnN", []):
+        sym = "kappa" in x
+        lnN.append(dict(name=x["name"], kappa=x.get("kappa"), up=x.get("up"), down=x.get("down"), processes=_sel(x["processes"]),
+                        channels=_sel(x.get("channels", "*"))))
+        knobs.append(_knob(f"lnN.{x['name']}", "float", x["kappa"] if sym else None,
+                           "log-normal kappa (> 0); replaces a symmetric kappa or both sides of an asymmetric up/down",
+                           f"lnN {x['name']}", **({} if sym else dict(current=dict(up=x["up"], down=x["down"])))))
+    mcs = unc.get("mc_stats")
+    knobs.append(_knob("mc_stats", "bool", mcs if isinstance(mcs, bool) else (mcs.get("enabled", True) if isinstance(mcs, dict) else None),
+                       "MC statistical uncertainty on or off (null: the Model default)", "model"))
+    knobs.append(_knob("hist_dir", "str", cfg.get("hist_dir", ""), "directory prepended to relative file names", "all samples"))
+    uncertainties = dict(lnN=lnN, shape_shift=[dict(name=x["name"], shift=x.get("shift"), processes=_sel(x["processes"]))
+                                               for x in unc.get("shape_shift", [])],
+                         unconstrained=list(unc.get("unconstrained", [])), mc_stats=mcs,
+                         rate_params=[dict(name=x["name"], init=x.get("init"), range=x.get("range")) for x in cfg.get("rate_params", [])])
+    return dict(schema=SCHEMA, name=cfg["name"], problems=[], samples=samples, channels=channels, uncertainties=uncertainties,
+                knobs=knobs)
+
+
+def validate_report(config, overrides=None):
+    """Like validate() but never raises: {ok, problems, message}, one problem per entry (an override problem names its key)."""
+    try:
+        validate(config, overrides)
+    except ConfigError as e:
+        msg = str(e)
+        problems = [x.strip() for x in msg.split("\n")[1:]] if msg.startswith("invalid config") else [msg]
+        return dict(ok=False, problems=problems, message=msg)
+    return dict(ok=True, problems=[], message="")
+
+
+#-----------------------------------------------------------------------------------------------------------------------
 # Building
 
 def _resolve(path, hist_dir):
