@@ -115,6 +115,11 @@ class TestKit(unittest.TestCase):
         with self.assertRaises(ValueError):
             kit.split_params({"builder": TOY, "combine_args": "--bad 'unterminated"})
 
+    def test_significance_exp_is_a_significance_metric(self):
+        self.assertIn("significance_exp", kit.describe()["metrics"])
+        self.assertIn("significance_exp", kit.TASKS["significance"].metrics)
+        self.assertNotIn("significance_exp", kit.TASKS["limits"].metrics)
+
     def test_check(self):
         r = call("check", {"name": "n", "params": {"builder": "/no/such.py"}, "files": [], "inputs": []})
         self.assertFalse(r["ok"])
@@ -158,6 +163,20 @@ class TestKit(unittest.TestCase):
         self.assertEqual(res["metadata"]["task"], "limits")
         if MU2EBO:
             self._check_with_contract(name, s, res)
+
+    @unittest.skipUnless(HAVE_COMBINE, "needs a Combine environment")
+    def test_significance_step_metrics(self):
+        """A `task: significance` step returns significance_exp as a metric; combine_args is recorded."""
+        name = "cfg0.sig"
+        params = {"builder": TOY, "task": "significance", "signal_strength": 5, "combine_args": "--cminDefaultMinimizerStrategy=0",
+                  "timeout_s": 600}
+        self.assertEqual(call("submit", {"name": name, "params": params, "files": [], "inputs": []}), {"handle": name})
+        s = wait_state(name)
+        self.assertEqual(s["state"], "completed", s)
+        res = call("results", {"handle": name})
+        self.assertGreater(res["metrics"]["significance_exp"], 1.)
+        self.assertIn("pvalue_exp", res["metrics"])
+        self.assertEqual(res["metadata"]["extra_args"], "--cminDefaultMinimizerStrategy=0")
 
     def _check_with_contract(self, name, st, res):
         sys.path.insert(0, os.path.join(MU2EBO, "core"))

@@ -72,7 +72,7 @@ the types of the builder's defaults. `--model` accepts a model directory (with `
 | Task | What | Main metrics (`metadata`) |
 |---|---|---|
 | `limits` | Asimov / blind / observed upper limits, CL configurable (default 0.90) | `limit_obs`, `limit_exp_m2`, `limit_exp_m1`, `limit_exp_0`, `limit_exp_p1`, `limit_exp_p2` |
-| `significance` | Expected discovery significance for a signal strength (Asimov), or observed | `significance_exp`, `pvalue_exp` |
+| `significance` | Expected discovery significance for a signal strength (Asimov), or observed (`data=observed`) | `significance_exp`, `pvalue_exp` (Asimov); `significance_obs`, `pvalue_obs` (observed) |
 | `livetime_scan` | Expected limit vs. exposure scale, through the frozen `yieldScale` rate parameter | `scales`, `limits_exp_0`, `limit_exp_*` at scale 1 |
 | `fit_range_scan` | Expected limit vs. fit range, by narrowing the written model | `best_low`, `best_high`, `limit_exp_0_best`, `points` |
 | `bias_test` | Toys from one model fit with the same or another; pulls | `pull_mean`, `pull_width`, `r_bias`, `n_good` |
@@ -167,7 +167,9 @@ fixed_keys = { task = "string", build_params = "string", input_param = "string",
 
 (plus the usual timing keys). In a study: `"kits": {"statkit": {"builder": "${ARTIFACT}/.../builder.py"}}`; a step with `"kit": "statkit"`,
 `files_from: [<histogram steps>]`, `params: {"window_lo": "window_lo"}` (a knob to a numeric builder parameter) and
-`fixed: {"task": "limits"}`. The objective names `<step>.limit_exp_0`. Tests: `tests/test_kit.py`; with
+`fixed: {"task": "limits"}`. The objective names `<step>.limit_exp_0`. `significance_exp` is a metric of the `significance` task,
+not of `limits`: a study that wants it adds a step with `fixed: {"task": "significance", "signal_strength": ...}` and names
+`<step>.significance_exp` (the `limits` task does not run the significance fit). Tests: `tests/test_kit.py`; with
 `MU2ESTAT_TEST_MU2EBO=<Mu2eBO checkout>` the replies are also run through Mu2eBO's `core/contract.py` parsers.
 
 ## Tests

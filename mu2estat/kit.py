@@ -19,7 +19,8 @@ Parameters of `submit` (`params`, a flat JSON object: study keys + the step's fi
 Input files: the FileRefs in `files` (the study's declared files) then `inputs` (the outputs of the step's files_from steps)
 are given to the builder, comma-joined, as parameter `input_param`: a file:// uri as its local path, a root:// uri unchanged.
 Metrics returned by `results`: the task's declared metrics (tasks.TASKS[task].metrics) that the run produced as finite
-numbers. A declared metric the run did not produce is left out (Mu2eBO then fails the step by name).
+numbers. `significance_exp` / `pvalue_exp` (and `significance_obs` / `pvalue_obs`) are metrics of the `significance` task
+(`task: significance`, `signal_strength`, `data`); the `limits` task does not produce them. A declared metric the run did not produce is left out (Mu2eBO then fails the step by name).
 """
 
 import hashlib
@@ -371,5 +372,6 @@ def check(name, params, files=None, inputs=None):
 
 def describe():
     metrics = sorted({m for t in TASKS.values() for m in t.metrics})
+    # metrics: every declared metric of every task, e.g. significance_exp from the `significance` task
     params = list(RESERVED) + sorted({p.name for t in TASKS.values() for p in t.params})
     return {"params": params, "metrics": metrics, "accepts_lists": False}
