@@ -100,6 +100,20 @@ def input_files(files, inputs):
     return [_local_path(f["uri"]) for f in list(files or []) + list(inputs or []) if isinstance(f, dict) and f.get("uri")]
 
 
+CONFIG_BUILDER = "mu2estat.config_builder"
+
+
+def _builder_ref(builder):
+    """A builder file as an absolute path; a dotted module name (mu2estat.config_builder) unchanged."""
+    if builder.endswith(".py") or os.path.sep in builder or "~" in builder:
+        return os.path.abspath(os.path.expanduser(builder))
+    return builder
+
+
+def _is_module(builder):
+    return not (builder.endswith(".py") or os.path.sep in builder)
+
+
 def split_params(params):
     """Route the flat `params`: -> (task, builder, input_param, task_params, build_params, timeout_s). Raises ValueError."""
     p = dict(params or {})
@@ -140,7 +154,7 @@ def split_params(params):
         spec.prepare(task_params)
     except ParamError as e:
         raise ValueError(f"statkit: {e}") from None
-    return task, os.path.abspath(os.path.expanduser(builder)), input_param, task_params, build_params, timeout_s
+    return task, _builder_ref(builder), input_param, task_params, build_params, timeout_s
 
 
 def _cli_args(job, out_dir):
@@ -356,8 +370,24 @@ def check(name, params, files=None, inputs=None):
         task, builder, input_param, task_params, build_params, _ = split_params(params)
     except ValueError as e:
         return {"ok": False, "message": str(e)}
-    if not os.path.isfile(builder):
+    if _is_module(builder):
+        import importlib.util
+        try:
+            found = importlib.util.find_spec(builder) is not None
+        except (ImportError, ValueError):
+            found = False
+        if not found:
+            return {"ok": False, "message": f"statkit: builder module not found: {builder}"}
+    elif not os.path.isfile(builder):
         return {"ok": False, "message": f"statkit: builder file not found: {builder}"}
+    if builder == CONFIG_BUILDER:
+        # config problems and unknown override keys fail here, before a job exists. The input-files parameter is not an
+        # override (the config names its own files), so it is not checked.
+        from . import config_builder
+        ov = {k: v for k, v in build_params.items() if k not in (input_param, "config")}
+        rep = config_builder.validate_report(build_params.get("config", ""), ov)
+        if not rep["ok"]:
+            return {"ok": False, "message": "statkit: invalid config_builder request: " + "; ".join(rep["problems"])}
     missing = [p for p in input_files(files, inputs) if not p.startswith("root://") and not os.path.isfile(p)]
     if missing:
         return {"ok": False, "message": f"statkit: input file(s) not found: {missing[:3]}"}
@@ -370,8 +400,26 @@ def check(name, params, files=None, inputs=None):
     return {"ok": True, "message": ""}
 
 
-def describe():
+def builder_knobs(params):
+    """The flat override keys of the config named by a step's params (builder mu2estat.config_builder + build param
+    `config`, also inside `build_params` "k=v;..."), else None."""
+    try:
+        _, builder, _, _, build_params, _ = split_params(dict(params or {}, builder=(params or {}).get("builder", "x")))
+    except ValueError:
+        return None
+    if builder != CONFIG_BUILDER or not build_params.get("config"):
+        return None
+    from . import config_builder
+    d = config_builder.describe_config(build_params["config"])
+    return {"config": build_params["config"], "problems": d["problems"], "knobs": d["knobs"]}
+
+
+def describe(params_in=None):
     metrics = sorted({m for t in TASKS.values() for m in t.metrics})
     # metrics: every declared metric of every task, e.g. significance_exp from the `significance` task
     params = list(RESERVED) + sorted({p.name for t in TASKS.values() for p in t.params})
-    return {"params": params, "metrics": metrics, "accepts_lists": False}
+    out = {"params": params, "metrics": metrics, "accepts_lists": False}
+    knobs = builder_knobs(params_in) if params_in else None
+    if knobs is not None:
+        out["builder_knobs"] = knobs
+    return out
