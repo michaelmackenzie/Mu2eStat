@@ -297,7 +297,7 @@ class BuildTests(unittest.TestCase):
     def test_multi_channel_rate_param_and_uncertainties(self):
         _, model, _ = self.yields()
         self.assertEqual(sorted(model.channels), ["cr", "sr"])
-        self.assertEqual([r[0] for r in model.rate_params], ["dio_norm"])
+        self.assertEqual([r[0] for r in model.rate_params], ["dio_norm", "yieldScale"])
         out = os.path.join(self.tmp, "card")
         cb.build(out, config=EXAMPLE, hist_dir=self.dir, **{"lnN.cosmics_norm": "1.5"})
         card = open(os.path.join(out, "combined.txt")).read()
