@@ -225,10 +225,12 @@ class BuildTests(unittest.TestCase):
         self.assertIn("rebin", str(c.exception))
 
     def test_unit_combine_with_empty_histogram_is_an_error(self):
+        cfg = self.cfg({"model": "template", "hists": ["trk_40/obs"], "combine": "unit"}, sample="empty")
         with self.assertRaises(cb.ConfigError) as c:
-            cb.make_model(self.cfg({"model": "template", "hists": ["trk_40/obs"], "combine": "unit"}, sample="empty"),
-                          hist_dir=self.dir)
+            cb.make_model(cfg, hist_dir=self.dir, empty_process="error")
         self.assertIn("empty", str(c.exception))
+        _, info = cb.make_model(cfg, hist_dir=self.dir)         # the default drops it with a record (test_config_empty)
+        self.assertEqual([d["process"] for d in info["empty_processes"]], ["empty"])
 
     # --- rate from a control region -------------------------------------------------------------------------
 
@@ -285,8 +287,11 @@ class BuildTests(unittest.TestCase):
         t, _, _, _ = self.treatment(self.cfg(fit, sample="dio"))
         self.assertEqual(t["fit_range"], [95., 110.])
         with self.assertRaises(cb.ConfigError) as c:       # `narrow` has entries only in the window: no silent fallback
-            cb.make_model(self.cfg(fit, sample="narrow"), hist_dir=self.dir)
+            cb.make_model(self.cfg(fit, sample="narrow"), hist_dir=self.dir, empty_process="error")
         self.assertIn("fit range", str(c.exception))
+        t, _, _, info = self.treatment(self.cfg(fit, sample="narrow"), sample="narrow")      # drop: narrowed, with a record
+        self.assertEqual(t["fit_range"], [100., 106.])
+        self.assertEqual(info["narrowed_fit_ranges"][0]["process"], "narrow")
 
     def test_sparse_fallback(self):
         fit = {"model": "fit", "function": "chebychev", "order": 2,

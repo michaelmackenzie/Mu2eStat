@@ -31,6 +31,7 @@ it is an error (`requires schema 'mu2estat.config_builder/2'`). The one change t
 | `inputs_param`, `allow_unused_inputs` | optional: name of the builder parameter that carries the step's input files (default `hist_files`); `true` to accept input files no sample uses |
 | `hist_dir` | optional directory prepended to relative file names (override `hist_dir`); absolute paths and URLs are used as is |
 | `poi` | `{"range": [lo, hi], "reference": {"value": x, "label": "..."}}`; `reference` (e.g. the BR at r=1) is recorded in `config_builder.json` and, in `/2`, written to the card header (see "Card header") |
+| `empty_process` | **/2** `"drop"` (default) or `"error"`: what to do with a process that is empty after the cuts, see "Empty processes" |
 | `workspace` | **/2** `true`: write template-only channels as RooWorkspaces too (`Model(workspace=True)`), so any model of the same channels can generate data for another (default false) |
 | `figure_label` | **/2** `[left, right]`: the header of the model figures (strings or `null`); default: the model name and `poi.reference.label` |
 | `card_comments` | **/2** list of one-line strings written as `# ...` lines in the card header (see "Card header") |
@@ -241,6 +242,7 @@ override names it.
 | `data_model=<dir>` | **/2** `data_obs` of every channel from the model directory `<dir>` (a model written by this tool or `build_model.py`); wins over `data` |
 | `counting=0/1`, `counting_window[.<channel>]=optimize` / `full` / `lo,hi` | **/2** write the counting model (or not; `counting=1` without a `counting` block uses the defaults) and choose its window per channel; see "Counting model" |
 | `hist_dir`, `mc_stats=0/1` | as in the config |
+| `empty_process=drop/error` | overrides the config key of that name (see "Empty processes"); e.g. through the `overrides` string of `selection_test` and `optimize_selection` |
 | `plots=0/1` | the model figures (default 1); see "Figures" |
 | `hist_files` (or the name in `inputs_param`), `inputs_param`, `allow_unused_inputs=0/1` | the step's input files (comma-separated), their parameter name, and the unused-inputs switch; see below |
 
@@ -322,6 +324,28 @@ bin filled by one MC event shows as a huge error bar). A source histogram of mor
 are in `metadata.figures` and `files` of the build result (`mu2estat build`, MCP `build_model`; `run_task` with a builder adds
 them as `metadata.model_figures`). A figure failure does not fail the build: it is `figure_warnings` in `config_builder.json`
 and in the result metadata.
+
+## Empty processes
+
+After tight cuts (e.g. the candidates of `optimize_selection`) a background can have no MC entries left. `empty_process` (config
+key, or the override `empty_process=...`; the override wins) says what to do; there is no silent default, every case is
+reported:
+
+* `drop` (default): the process is removed from that channel's model, a `WARNING` is printed, and `[{channel, process, reason}]`
+  is recorded as `dropped_processes` in `config_builder.json` and in the metadata of the build, `selection_test`
+  (also a warning line) and the `optimize_selection` checks (`candidates[].check.dropped_processes`). A process counts as empty if
+  its yield in the channel window is zero or negative, or if it is fitted (`shape.model` `fit`) and its shape histogram has no entries in the
+  fit range. The nuisances, rate parameters and control-region transfer factors that only the dropped process carries
+  are not in the card (an lnN/shift whose processes all vanish is skipped; names are matched against the processes
+  that are present).
+* `error`: the build fails with `channel '<ch>' process '<p>': empty after the cuts (<reason>)`.
+* An empty **signal** process is always an error. A channel left with only the signal builds (Combine accepts it).
+
+A fit whose range reaches beyond the window (e.g. an endpoint fit over 98-110 for a 100-110 window) needs shape entries in
+the part beyond the window. If the process is filled in the window but has none there, `drop` does **not** remove it
+(it has events): the fit range is narrowed to the window with a warning, recorded as `narrowed_fit_ranges` (channel,
+process, reason, fit_range) next to `dropped_processes`; `error` fails (the old behavior). To keep the extended range, take the
+shape from histograms without the window's cut (`shape.hists`).
 
 A process with no expected events in its channel window is dropped from the card by mu2ecombine; the builder records
 `dropped_processes` (channel, process, reason) in `config_builder.json` and in the result metadata, and prints a warning.

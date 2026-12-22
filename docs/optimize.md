@@ -149,6 +149,8 @@ directories the config reads: a small fraction of the input size), and the model
 (default 2, at most 8; one process and one Combine thread each). Keep the total core budget in mind when raising `jobs`. The checks build the models with `plots=0` (no pre-fit figures; add `plots=1` to `overrides` to get them), which changes no number. A candidate whose cut fails does not stop the others. The refill uses a free
 set number (`check_out_set`, default the first unused from 5000). The ranking of the optimizer is by the test figure of
 merit; the limits of the checks are the final judge (the figure of merit counts only the signal region window).
+A background that a tight candidate leaves empty is dropped from the check model with a warning (`candidates[].check.dropped_processes`,
+`narrowed_fit_ranges`; see "Empty processes" in config_builder.md); `overrides` of `empty_process=error` makes it fail instead.
 
 Python:
 

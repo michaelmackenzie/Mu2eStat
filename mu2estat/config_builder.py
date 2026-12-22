@@ -35,7 +35,7 @@ NORM_KEYS = {"exposure": (("livetime",), "exposure"), "npot": (("ngen",), "npot"
              "generated_livetime": (("livetime",), "generated_livetime"), "events": (("ngen", "livetime", "weight"), "events"),
              "weight": (("weight",), "weight"), "spectrum_width": (("ngen",), "spectrum_width")}
 GLOBAL_OVERRIDES = ("config", "hist_dir", "signal_scale", "livetime_scale", "mc_stats", "plots", "inputs_param", "allow_unused_inputs",
-                    "npot_scale", "poi_lo", "poi_hi", "workspace", "binned", "counting")
+                    "npot_scale", "poi_lo", "poi_hi", "workspace", "binned", "counting", "empty_process")
 # per-process shape overrides: <head>.<channel>.<process> or <head>.<process> (every channel with that process); `binned` and
 # prior.<nuisance> are described in parse_overrides
 SHAPE_OVERRIDES = ("shape", "function", "order", "fit_range_lo", "fit_range_hi", "fit_range", "shape_hists", "shape_combine",
@@ -48,7 +48,7 @@ ENVELOPE_FAMILIES = ("chebychev", "bernstein", "exponential", "power", "laurent"
 DEFAULT_TOY_SEED = 123456
 ENVELOPE_NAME = "env"
 PRIORS = ("off", "constrained", "free")
-V2_TOP_KEYS = ("workspace", "groups", "card_comments", "figure_label", "scale_params", "counting")
+V2_TOP_KEYS = ("empty_process", "workspace", "groups", "card_comments", "figure_label", "scale_params", "counting")
 COUNTING_WINDOWS = ("optimize", "full")
 COUNTING_DIR = "cc"
 MODES = ("shape", "shape_only", "rate")      # variation modes of mu2ecombine.shapes.MODES (repeated: no ROOT import here)
@@ -59,7 +59,9 @@ WINDOW_OVERRIDES = ("window_lo", "window_hi", "bin_width")      # optionally wit
 # (scale.<sample>, ...) are coerced here.
 DEFAULTS = dict(config="", hist_dir="", signal_scale=1., livetime_scale=1., window_lo=None, window_hi=None,
                 bin_width=None, mc_stats=None, plots=None, inputs_param="", allow_unused_inputs=None, npot_scale=1.,
-                poi_lo=None, poi_hi=None, workspace=None, binned=None, counting=None)
+                poi_lo=None, poi_hi=None, workspace=None, binned=None, counting=None, empty_process=None)
+
+EMPTY_PROCESS_MODES = ("drop", "error")      # what to do with a background that is empty after cuts (default "drop")
 
 _NAME = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -151,6 +153,8 @@ def validate_config(cfg):
     c.string(cfg["name"], "name", name=True)
     if "workspace" in cfg:
         c.boolean(cfg["workspace"], "workspace")
+    if "empty_process" in cfg and cfg["empty_process"] not in EMPTY_PROCESS_MODES:
+        c.error("empty_process", f"expected one of {', '.join(EMPTY_PROCESS_MODES)}, got {cfg['empty_process']!r}")
     if "figure_label" in cfg:
         fl = cfg["figure_label"]
         if not (isinstance(fl, list) and 1 <= len(fl) <= 2 and all(x is None or (isinstance(x, str) and x) for x in fl)):
@@ -955,7 +959,7 @@ def parse_overrides(cfg, overrides):
     out.update(lnN={}, window={"lo": {}, "hi": {}, "bin_width": {}}, signal_scale=1., livetime_scale=1.,
                hist_dir=None, mc_stats=None, plots=None, inputs=[], inputs_param=inputs_param_name(cfg, overrides),
                allow_unused_inputs=None, npot_scale=1., poi_lo=None, poi_hi=None, workspace=None, binned=None,
-               shape={h: {} for h in SHAPE_OVERRIDES}, prior={}, envelope={}, data={}, data_model=None, counting=None,
+               empty_process=None, shape={h: {} for h in SHAPE_OVERRIDES}, prior={}, envelope={}, data={}, data_model=None, counting=None,
                counting_window={})
     for key, value in (overrides or {}).items():
         if value is None or key == "config":
@@ -1043,6 +1047,10 @@ def parse_overrides(cfg, overrides):
             out[key] = _number(value, key)
         elif not tail and key == "workspace":
             out["workspace"] = _boolean(value, key)
+        elif not tail and key == "empty_process":
+            if str(value) not in EMPTY_PROCESS_MODES:
+                raise ConfigError(f"override {key}: expected one of {', '.join(EMPTY_PROCESS_MODES)}, got {value!r}")
+            out["empty_process"] = str(value)
         elif not tail and key == "hist_dir":
             out["hist_dir"] = str(value)
         elif not tail and key == "mc_stats":
@@ -1404,6 +1412,9 @@ def describe_config(config):
     prange = cfg.get("poi", {}).get("range", [0., 20.])
     knobs.append(_knob("poi_lo", "float", prange[0], "lower end of the signal-strength range", "model"))
     knobs.append(_knob("poi_hi", "float", prange[1], "upper end of the signal-strength range", "model"))
+    knobs.append(_knob("empty_process", "str", cfg.get("empty_process", "drop"), "a background with no MC entries (or no "
+                       "positive yield) in a channel after cuts is dropped with a warning (drop) or fails the build (error)",
+                       "model", choices=list(EMPTY_PROCESS_MODES)))
     knobs.append(_knob("workspace", "bool", bool(cfg.get("workspace", False)), "write template channels as workspaces too",
                        "model"))
     if sig:
@@ -1904,6 +1915,9 @@ def _make_model(cfg, ov, overrides, envelope=True, read_data=True, toys=None):
                                  "normalization": details[name]}
 
     signals = {s["name"] for s in cfg["samples"] if s.get("signal", False)}
+    empty_mode = ov["empty_process"] if ov["empty_process"] is not None else cfg.get("empty_process", "drop")
+    empties = info["empty_processes"] = []      # processes dropped by the builder (empty_process=drop)
+    narrowed = info["narrowed_fit_ranges"] = []   # fit ranges narrowed to the window (no shape entries beyond it)
     overview, windows, tf_lnN = [], {}, []
     cc_inputs = {}                  # {channel: {process: rate histogram}}: the MC errors of the counting model's yields
     enames = set()                  # the envelope processes of the model
@@ -1967,6 +1981,26 @@ def _make_model(cfg, ov, overrides, envelope=True, read_data=True, toys=None):
             read = lambda paths, sname=sname: _sum([summed(sname, lambda f, pp=pp: f.hist(pp), pp) for pp in paths])  # noqa: E731
             rate_h, rate_value, rate_detail, rate_lnN = _rate_source(
                 mc, where, read, resolve_rate(p, ov, chc["name"], pname), p.get("rate_fallback"), nominal, win, obs)
+            raw_shape = [summed(sname, lambda f, hp=hp: f.hist(hp), hp) for hp in res["hists"]] if res.get("hists") else None
+            reason, no_ext = _empty_reason(mc, res, nominal, raw_shape, rate_h, rate_value, win, obs)
+            if no_ext:
+                what = (f"the shape histograms {res.get('hists') or ['of the process']} have no entries in the fit range "
+                        f"{res['fit_range'][0]:g}-{res['fit_range'][1]:g} beyond the window {win['lo']:g}-{win['hi']:g}")
+                if empty_mode == "error":
+                    raise ConfigError(f"{where}: {what}: take the shape from histograms without the window's cut (shape.hists), "
+                                      "fit in the window, or set empty_process=drop to fit in the window with a warning")
+                res = dict(res, fit_range=(win["lo"], win["hi"]))      # narrowed to the window: the entries there are fitted
+                narrowed.append(dict(channel=chc["name"], process=pname, reason=what + "; the fit range was narrowed to the window",
+                                     fit_range=[win["lo"], win["hi"]]))
+            if reason is not None:
+                if sname in signals:
+                    raise ConfigError(f"{where}: the signal process is empty after the cuts ({reason}): there is nothing to set "
+                                      "a limit on")
+                if empty_mode == "error":
+                    raise ConfigError(f"{where}: empty after the cuts ({reason}); set empty_process=drop to remove such "
+                                      "processes from the model with a warning")
+                empties.append(dict(channel=chc["name"], process=pname, reason=reason, source="config_builder"))
+                continue                    # no histograms, variations or lnN of a dropped process reach the model
             for lname, kappa in rate_lnN:
                 tf_lnN.append((lname, kappa, pname, chc["name"]))
             variations = {}
@@ -1985,7 +2019,6 @@ def _make_model(cfg, ov, overrides, envelope=True, read_data=True, toys=None):
                     up = summed(sname, lambda f: f.hist(v["up"]), v["up"])
                     down = summed(sname, lambda f: f.hist(v["down"]), v["down"])
                 variations[v["name"]] = (up, down, v.get("mode", "shape"))
-            raw_shape = [summed(sname, lambda f, hp=hp: f.hist(hp), hp) for hp in res["hists"]] if res.get("hists") else None
             shape, treatment = _make_shape(mc, where, res, rate_h, raw_shape, variations, win, obs, o.get("title"), rate_value)
             treatment["hist"] = hpath
             if tail_detail is not None:
@@ -2272,6 +2305,39 @@ def _combine(mc, where, res, raw, target):
             r.Scale(res["weights"][i])
         parts.append(r)
     return _sum(parts)
+
+
+def _empty_reason(mc, res, nominal, raw_shape, rate_h, rate_value, win, obs):
+    """(reason, no_extension) of a process. `reason` (a string, or None) says why it is empty after the cuts: no positive
+    yield in the channel window, or (a fitted shape) no MC entries in the histogram its fit is made to, over the fit range.
+    `no_extension` is True if the process has entries but the shape source has none in the part of the fit range beyond
+    the window (e.g. a window-cut histogram and a fit range reaching below the window)."""
+    import numpy as np
+    from mu2ecombine.model import binning
+    edges = np.asarray(binning(obs), dtype=float)
+    value = rate_value if rate_value is not None else _window_yield(rate_h, win["lo"], win["hi"])
+    if not value > 0.:
+        return f"zero or negative yield ({value:.6g}) in the channel window {win['lo']:g}-{win['hi']:g}", False
+    kind = res["model"]
+    if kind in ("template", "uniform") or rate_value is not None or res.get("function") == "uniform":
+        return None, False
+    sf = res.get("sparse_fallback")
+    if sf is not None and sf["model"] == "uniform":
+        return None, False              # an empty source takes the uniform fallback
+    fit_range = tuple(res["fit_range"]) if "fit_range" in res else None
+    try:
+        wide = mc.Fit("uniform", nominal, fit_range=fit_range).fit_edges(edges)
+        source = _combine(mc, "", res, raw_shape, wide) if raw_shape else nominal
+        total = mc.hist.integral(mc.rebin_to(source, wide))
+        inside = mc.hist.integral(mc.rebin_to(source, edges))
+    except ConfigError as e:
+        return ("the shape histograms are empty in the fit range" if "is empty in" in str(e) else None), False
+    except Exception:
+        return None, False              # not an emptiness problem: the build reports it
+    if not total > 0.:
+        lo, hi = (fit_range if fit_range is not None else (edges[0], edges[-1]))
+        return f"no MC entries in the fit range {lo:g}-{hi:g}", False
+    return None, len(wide) != len(edges) and not total - inside > 0.
 
 
 def _make_shape(mc, where, res, nominal, raw_shape, variations, win, obs, obs_title, rate_value=None):
@@ -2627,12 +2693,13 @@ def build(outdir, config="", **overrides):
         info["counting"] = dict(dir=cc_dir, windows={ch: list(w) for ch, w in windows.items()},
                                 channels={ch: {p: pr["rate"] for p, pr in c_["processes"].items()}
                                           for ch, c_ in summary["channels"].items()})
-    dropped = _dropped_processes(outdir, info)
+    dropped = list(info.get("empty_processes", [])) + _dropped_processes(outdir, info)
+    for d in info.get("narrowed_fit_ranges", []):
+        print(f"WARNING: channel {d['channel']}: process {d['process']}: {d['reason']}", file=sys.stderr)
     if dropped:
         info["dropped_processes"] = dropped
         for d in dropped:
-            print(f"WARNING: channel {d['channel']}: process {d['process']} has no expected events in the window; "
-                  "dropped from the card", file=sys.stderr)
+            print(f"WARNING: channel {d['channel']}: process {d['process']} dropped from the model: {d['reason']}", file=sys.stderr)
     info["figures"] = figures
     if warnings:
         info["figure_warnings"] = warnings

@@ -86,6 +86,8 @@ class TestDescribeConfig(unittest.TestCase):
         for k in cb.describe_config(cfg)["knobs"]:
             v = k["value"]
             v = {"bool": "1", "str": "x"}.get(k["type"]) if v is None or k["type"] != "float" else v
+            if k.get("choices"):
+                v = k["choices"][-1]
             if v is None:
                 v = 1.0 if k["key"] != "bin_width" else 0.5
             cb.validate(cfg, {k["key"]: v})

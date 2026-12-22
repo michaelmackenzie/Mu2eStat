@@ -243,6 +243,10 @@ def _finish_impl(model, workdir, ctx=None, reports=None, limit=None):
     for ch, c in info["channels"].items():
         for proc, y in c["yields"].items():
             meta[f"yield_{ch}_{proc}"] = y
+    for key in ("dropped_processes", "narrowed_fit_ranges"):      # empty processes (config_builder empty_process=drop)
+        if info.get(key):
+            meta[key] = info[key]
+            warnings += [f"{key}: channel {d['channel']} process {d['process']}: {d['reason']}" for d in info[key]]
     lim = dict(limit or {})
     res = limits_study(model_dir, os.path.join(workdir, "limits"), **lim)
     if res["status"] != "success":

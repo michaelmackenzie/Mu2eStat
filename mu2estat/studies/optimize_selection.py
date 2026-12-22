@@ -171,6 +171,11 @@ def optimize_selection(model, workdir, variables="", in_set="", window="", obser
                 for key, val in r["metadata"].items():
                     if key.startswith("eff_"):
                         c["check"][key] = val
+                for key in ("dropped_processes", "narrowed_fit_ranges"):
+                    if r["metadata"].get(key):
+                        c["check"][key] = r["metadata"][key]
+                        warnings.append(f"check of candidate {c['rank']}: {key}: " + "; ".join(
+                            f"{d['channel']}/{d['process']} ({d['reason']})" for d in r["metadata"][key]))
             else:
                 warnings.append(f"check of candidate {c['rank']} failed: {r['message']}")
         done = [c for c in cands if c.get("check", {}).get("limit_exp_0") is not None]

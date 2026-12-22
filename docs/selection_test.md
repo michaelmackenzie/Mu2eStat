@@ -118,7 +118,8 @@ directories to keep, e.g. `trk_12,evt_75`) select the contents of the re-filled 
 (`key=value key=value`; `hist_dir` selects the directory of the original files). The result metadata has the limits
 (`limit_exp_0`, ...), and per sample and out_set `entries_in_/entries_out_/sumw_in_/sumw_out_/n_in_/n_out_/eff_<sample>_<out_set>`
 (tree entries, sum of weights, normalized events before and after the cut, efficiency) and `yield_<channel>_<process>`
-(expected events in the channel window of the new model), the per-file refill reports and `warnings`.
+(expected events in the channel window of the new model), the per-file refill reports and `warnings`. Processes the cuts leave empty are dropped from the model (`dropped_processes`, also in `warnings`;
+`narrowed_fit_ranges` for fits narrowed to the window); `overrides=empty_process=error` fails instead (config_builder.md, "Empty processes").
 
 ## Limitations
 

@@ -78,7 +78,7 @@ def do_build(builder, params, out):
     if os.path.isfile(cbj):          # warnings recorded by the config builder
         with open(cbj) as f:
             cbi = json.load(f)
-        for k in ("dropped_processes", "figure_warnings"):
+        for k in ("dropped_processes", "narrowed_fit_ranges", "figure_warnings"):
             if cbi.get(k):
                 meta[k] = cbi[k]
     figures = model_figures(model_dir)
@@ -125,7 +125,7 @@ def cmd_run(args):
         return _emit(result("error", "give --model or --builder"), args.json)
     res = run_task(args.task, model, workdir, params)
     if args.builder and res.get("status") == "success":
-        for k in ("dropped_processes", "figure_warnings"):
+        for k in ("dropped_processes", "narrowed_fit_ranges", "figure_warnings"):
             if b["metadata"].get(k):
                 res["metadata"][k] = b["metadata"][k]
         figures = b["metadata"].get("figures", [])
