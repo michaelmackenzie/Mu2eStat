@@ -95,6 +95,7 @@ the types of the builder's defaults. `--model` accepts a model directory (with `
 | `bias_test` | Toys from one model fit with the same or another; pulls | `pull_mean`, `pull_width`, `r_bias`, `n_good` |
 | `envelope_scan` | r scans per envelope function and profiled index (discrete profiling) | `n_functions`, `envelope_max_deviation` |
 | `fit_diagnostics` | Signal+background FitDiagnostics fit (Asimov at `signal_strength` or observed); pre-/post-fit stacks and nuisance pull figures | `r_fit`, `r_err_lo`, `r_err_hi`, `fit_status`, `n_nuisances` |
+| `compare_models` | Compare two written models (this and `other`): cards, rates, fits, shapes bin by bin, workspace parameters | `identical`, `n_rate_diffs`, `max_shape_rel_diff`, `max_param_rel_diff` |
 | `nuisance_comparison` | Limit with all nuisances profiled vs. frozen | `limit_exp_0_full`, `limit_exp_0_frozen`, `systematic_degradation` |
 
 The exposure scan needs the model to declare `model.rate_param("yieldScale", processes="*")`. Each scan point sets and freezes
@@ -126,6 +127,8 @@ Transports: stdio (default) and streamable HTTP (`--transport http --host 127.0.
 | `run_task(task, model or card, params, out_dir, builder=None, build_params=None)` | run a task; `builder` as above, `build_params` as the `params` above; result contract |
 | `describe_model(model_dir)` | compact summary from `model.json` (or the datacard): POIs, channels, processes with yields, nuisances |
 | `describe_config(config)` | for a `config_builder` JSON file: samples, channels, uncertainties and the valid override **knobs** (key, type, current value); no ROOT |
+| `fit_process(config, channel, process, overrides, reference, out_dir)` | build ONE process of a config alone (shape fit or template, figures) to debug a shape choice; no model is written |
+| `compare_models(a, b)` | the `compare_models` task on two model directories: cards, rates, fits, shapes bin by bin, workspace parameters |
 | `validate_config(config, overrides)` | schema + flat overrides check before any run: `{ok, problems, message}`, problems name the key paths; no ROOT |
 
 Builds and tasks run as subprocesses of the command line (`python -m mu2estat build|run ... --json`) with a `timeout`

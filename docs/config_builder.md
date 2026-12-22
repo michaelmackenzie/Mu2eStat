@@ -36,6 +36,7 @@ it is an error (`requires schema 'mu2estat.config_builder/2'`). The one change t
 | `card_comments` | **/2** list of one-line strings written as `# ...` lines in the card header (see "Card header") |
 | `groups` | **/2** `{group name: pattern or list of patterns}` over nuisance names (lnN, shape_shift, variation and param names, and `mcstat_<channel>_<process>`); a pattern that matches nothing is an error. Written as `<group> group = ...` for the members that are in the card |
 | `scale_params` | **/2** `{"processes": "*" (patterns, default `*`), "init": 1, "range": [0, 100], "frozen": true}`: one rate parameter `scale_<process>` per process of the model (sorted by name, only that process), for assumption scans (`--setParameters scale_dio=0.5`). A `rate_params` entry of the same name is an error |
+| `counting` | **/2** the cut-and-count model written next to the shape model: `{"window", "dir", "drop_rate_params", "lnN", "enabled"}`, see "Counting model" |
 | `samples[]` | `name`, `files` (list, summed) or `input` (pattern on the step's input files, see below), `signal` (default false), `enabled` (default true), `scale` (default 1), `title`, `color` (**/2**: a ROOT colour index or `"#rrggbb"`, for the figures), `files_mode`, `normalization`; `data` (**/2**: `true` marks a data ensemble, not a process; see "Envelope and data") |
 | `channels[]` | `name`, `hist` (path inside `Ana/Hist`, e.g. `trk_40/obs`), `observable` `{name, lo, hi, bin_width, title}`, `processes`, `fixed_window`, `title`, `blind` (**/2**: `[lo, hi]`, the window excluded from envelope fits and marked on figures; it does **not** blind Combine: use the `limits` task's `data=blind` for that); `data` and `envelope` (**/2**, see "Envelope and data") |
 | `channels[].processes[]` | `sample`, `name` (default: the sample name), `hist` (overrides the channel's), `variations` |
@@ -221,11 +222,59 @@ override names it.
 | `envelope=0/1`, `envelope.<channel>=0/1` | **/2** switch the channel's background envelope off (the channel is then built from the process shapes alone) or on (requires an `envelope` block; `envelope=1` needs one in at least one channel) |
 | `data[.<channel>]=asimov` / `toy[:<seed>]` / `sample:<name>[:<hist>]` / `file:<path>[:<hist>]` | **/2** the data of the channel (or of every channel without its own `data.<channel>`), replacing its `data` block; see "Envelope and data" |
 | `data_model=<dir>` | **/2** `data_obs` of every channel from the model directory `<dir>` (a model written by this tool or `build_model.py`); wins over `data` |
+| `counting=0/1`, `counting_window[.<channel>]=optimize` / `full` / `lo,hi` | **/2** write the counting model (or not; `counting=1` without a `counting` block uses the defaults) and choose its window per channel; see "Counting model" |
 | `hist_dir`, `mc_stats=0/1` | as in the config |
 | `plots=0/1` | the model figures (default 1); see "Figures" |
 | `hist_files` (or the name in `inputs_param`), `inputs_param`, `allow_unused_inputs=0/1` | the step's input files (comma-separated), their parameter name, and the unused-inputs switch; see below |
 
 An unknown sample, channel, uncertainty name or override key is an error.
+
+## Counting model (schema /2)
+
+A top-level `counting` block (or the override `counting=1`) also writes the cut-and-count model derived from the shape model to
+`<outdir>/<dir>` (default `cc`; a model directory like any other: `combined.txt`, `<channel>.txt`, `model.json`, `commands.sh`, no
+`shapes/`; tasks take `model=<outdir>/cc`). It is `mu2ecombine.counting_model` (the port of `build_model.py`'s cut-and-count
+model), built from the *same* fits as the shape model:
+
+| key | meaning |
+| --- | --- |
+| `window` | `"optimize"` (default), `"full"`, `[lo, hi]`, or `{channel: one of those}`. `optimize` = the bins maximizing S/sqrt(S+B) of the shape model's expected yields in a channel that has a signal process; a channel without one (a control region) always uses its full range unless a window is given. `[lo, hi]` moves to the nearest bin edges |
+| `dir` | output sub-directory (default `cc`) |
+| `enabled` | `false` keeps the block but writes nothing (the override `counting=1` switches it on) |
+| `drop_rate_params` | names of the rate parameters (`rate_params`, `yieldScale`, `scale_<process>`) left out of the counting model. A one-bin model cannot constrain a floating rate such as `rmcNorm` |
+| `lnN` | lnN entries (same keys as `uncertainties.lnN`) that **replace** the entries of the same name in the counting model and add new ones: the stand-in for a dropped floating rate, e.g. `rmcN` |
+
+What the counting model contains: one bin per channel; each process's yield is the shape model's expectation in the window, with
+the relative MC error of its histogram in the window as its MC statistical lnN; the shape uncertainties (variations, `shape_shift`s,
+fit parameters) become lnN rate factors (up/down yield ratios in the window; constrained also where the shape model gave the
+nuisance a flat prior; a factor <= 0 is set to 0.001 with a warning); an envelope becomes `envN_<channel>`, 1 + the extrapolated
+sideband fit's relative uncertainty in the window; data are the window integral of the channel's data. Copied unchanged: `lnN`s,
+rate parameters (with their freezes), groups, the mc_stats setting, the POIs, the figure label and the card header, plus
+`# Window (<channel>): lo - hi[ unit]` lines. `config_builder.json` has `counting` {dir, windows, channels: yields}.
+`examples/run1a/*.json` carry `"counting": {"window": "optimize"}`, as `build_model.py` without `--no-cc` does
+(`mumep_40_rmcfree.json` drops `rmcNorm` and restores `lumi` and `rmcN`, because `build_model.py --rmc-free` keeps the `rmcN`
+prior in its counting model).
+
+## Debugging a shape, comparing models
+
+`python -m mu2estat fit-process cfg.json <channel> <process> --out DIR [--param key=value ...] [--reference MODEL_DIR]` (MCP
+`fit_process(config, channel, process, overrides, reference, out_dir)`, Python `config_builder.fit_process`) builds one process
+of one channel alone: it reads the histograms, fits a fitted shape (and refits its variations), builds a template or fits an
+envelope, draws the figures (`<channel>_<process>_fit[_log].png`, `..._template`, `..._envelope`) and writes no card. The
+overrides are the same flat keys as for the build (`function.<ch>.<p>`, `order.`, `fit_range_lo.`, `shape_hists.`, `hist_dir`,
+...), so a shape choice can be tried before it goes into the config. The result's `metadata` holds `kind`, `rate`,
+`mc_rel_error`, `treatment` (what the builder did: the entry of `config_builder.json`) and `fit` (function, fit_status, chi2,
+ndf, params, at_limit, fit_range) or `envelope`; with `--reference` of a model built from the same config and overrides,
+`reference` says whether the fit reproduces its `model.json` (same function/status/range, `max_param_rel_diff`, `chi2_rel_diff`).
+
+`python -m mu2estat compare-models A B [--rel-tol 1e-6 --abs-tol 1e-12 --out DIR]` (MCP `compare_models(a, b)`; the task
+`compare_models` with `other=B`, also through the Mu2eBO kit) compares two written models: the card lines (numbers to 1e-5, since
+cards print 4-6 digits; a different line order and comment lines are reported separately), the rate and kind of every process,
+the fits (function, status, range, chi2, parameters), every histogram of `shapes/<channel>.root` bin by bin, and the workspaces
+(variable values, data sets, PDFs by name, class and value on a grid). Two numbers agree if `|b-a| <= abs_tol + rel_tol*max(|a|,|b|)`.
+`metadata.identical` is 1 if nothing differs; the counts and the largest relative differences are flat metrics
+(`n_rate_diffs`, `n_shape_diffs`, `max_shape_rel_diff`, `n_param_diffs`, `max_param_rel_diff`, ...) and `compare.json` lists
+the differences. Counting models (`<out>/cc`) compare like any other model.
 
 ## Card header (schema /2)
 
@@ -332,6 +381,9 @@ and the overrides without ROOT or building anything: exit status 1 and one `PROB
 (`--json PATH` writes `{ok, problems, message}`). Through the Mu2eBO kit, `check` runs the same validation for
 `builder: mu2estat.config_builder` steps and `describe(params)` returns the knobs as `builder_knobs`, so a study can map its
 numeric knobs to these keys (`params: {"scale.cosmics": "cosmics_scale"}`).
+Every override the builder accepts for a config is listed, including the shape and rate treatments (`shape_combine`, `params`, `rate_from`,
+`rate_scale` for processes with a `rate` block, `prior.<nuisance>` for the config's shape nuisances), the envelope and data knobs
+and `counting`/`counting_window.<channel>`; a test (`tests/test_model_tools.py`) keeps the list and the parser in step.
 
 ## Limits of the schema
 

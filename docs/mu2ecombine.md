@@ -223,6 +223,27 @@ Templates keep the bins inside the range. PDFs (fits, your own PDFs, and an enve
 renormalized over the range, with their yields scaled to the fraction inside it. Only the range changes, and nothing
 is refit. Rate and MC statistical uncertainties stay as evaluated over the full range.
 
+## Cut-and-count models
+
+`mc.counting_model(model)` derives a cut-and-count model from a shape model: one bin per channel, in the window that
+maximizes S/sqrt(S+B) of the expected yields (a channel without a signal process uses its full range), or in a window you
+give. It returns `(cc, windows)`; `cc.write("output/search_cc", shapes=False)` writes the counting cards.
+
+```python
+cc, windows = mc.counting_model(model, windows={"sr": "optimize", "cr": "full"}, inputs={"sr": {"bkg": bkg_th1}})
+cc.write("output/search_cc", shapes=False)            # windows = {"sr": (lo, hi), "cr": (lo, hi)}
+mc.window(signal_th1, background_th1)                 # (lo, hi): the S/sqrt(S+B) window of two TH1s
+mc.window_kappas(results["sr"], "dio", 102., 105.)    # {nuisance: (k_up, k_down)} of one process in a window
+```
+
+The yields are the shape model's in the window; the MC uncertainty of a process is the relative error of its `inputs` histogram
+in the window (default: the relative error the model reports for the whole channel). Each shape uncertainty (template
+variations, `shape_shift`s, parameters of a fitted PDF at theta = +-1) becomes a log-normal rate factor from the up/down
+yields in the window (constrained, also if the shape model gave it a flat prior); an `Envelope` becomes `envN_<channel>`,
+1 + the relative uncertainty of its sideband fit extrapolated into the window (from the fit's covariance matrix). The model-level
+terms (`lnN`s, rate parameters, groups, mc_stats, POIs, header) are copied; edit `cc` afterwards to change them (e.g. drop a
+floating rate parameter that a one-bin channel cannot constrain). 2D channels are refused.
+
 ## Developing a process shape
 
 `model.fit_process(channel, process, figdir="debug")` builds one process alone: it fits a `Fit` (and refits its
@@ -253,6 +274,7 @@ function, starting values, or fit range.
 | `plots.py` | Expected stacks, fit QA, and post-fit figures from FitDiagnostics |
 | `combine.py` | Loading the Combine library and reading limit outputs |
 | `narrow.py` | `narrow_model`: a written model restricted to narrower observable ranges |
+| `counting.py` | `counting_model`, `window`, `window_kappas`: the cut-and-count model of a shape model |
 
 ## Limitations
 

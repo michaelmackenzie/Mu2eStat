@@ -11,6 +11,8 @@ datasets, the generated cosmic livetime, the rate uncertainties), so the models 
 | `mumep_40_rmcfree.json` | the same with a floating RMC rate `rmcNorm` instead of `rmcN` (and the RMC dropped from `lumi`) |
 | `mumep_40_env.json` | `mumep_40` with the background envelope (`build_model.py --envelope`): the explicit `envelope` block (the mu2ecombine default families, `absorbs: "*"`, thresholds), Asimov data, `!env` on `lumi`, and the MDS data ensembles `data_mds3c` / `data_mds3d` as `"data": true` samples for `data=sample:data_mds3c` |
 
+Every file also has the `counting` block of `build_model.py`'s cut-and-count model (written to `<out>/cc`; `--no-counting` leaves it out of an export, `counting=0` out of a build); the `rmcfree` flavour drops `rmcNorm` there and restores `lumi`/`rmcN`, as `build_model.py --rmc-free` does. The window is the S/sqrt(S+B) optimum (103.2-104.8 MeV/c for `mumem_75`, 90.6-92.2 for `mumep_40`).
+
 One file per flavour: the config has no variants. Each process carries the analysis' own treatment, written out by
 `export_config.py: component_shape()` from `build_model.py`'s per-process choices (`FIT_PDF_TYPE=auto`): DIO and signal are
 templates; cosmic, RPC and pbar are binned Chebychev fits with the sparse-MC fallback to a uniform shape (fewer than 75% of the
