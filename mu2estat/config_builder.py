@@ -35,7 +35,7 @@ NORM_KEYS = {"exposure": (("livetime",), "exposure"), "npot": (("ngen",), "npot"
              "generated_livetime": (("livetime",), "generated_livetime"), "events": (("ngen", "livetime", "weight"), "events"),
              "weight": (("weight",), "weight"), "spectrum_width": (("ngen",), "spectrum_width")}
 GLOBAL_OVERRIDES = ("config", "hist_dir", "signal_scale", "livetime_scale", "mc_stats", "plots", "inputs_param", "allow_unused_inputs",
-                    "npot_scale", "poi_lo", "poi_hi", "workspace", "binned")
+                    "npot_scale", "poi_lo", "poi_hi", "workspace", "binned", "counting")
 # per-process shape overrides: <head>.<channel>.<process> or <head>.<process> (every channel with that process); `binned` and
 # prior.<nuisance> are described in parse_overrides
 SHAPE_OVERRIDES = ("shape", "function", "order", "fit_range_lo", "fit_range_hi", "fit_range", "shape_hists", "shape_combine",
@@ -48,7 +48,9 @@ ENVELOPE_FAMILIES = ("chebychev", "bernstein", "exponential", "power", "laurent"
 DEFAULT_TOY_SEED = 123456
 ENVELOPE_NAME = "env"
 PRIORS = ("off", "constrained", "free")
-V2_TOP_KEYS = ("workspace", "groups", "card_comments", "figure_label", "scale_params")
+V2_TOP_KEYS = ("workspace", "groups", "card_comments", "figure_label", "scale_params", "counting")
+COUNTING_WINDOWS = ("optimize", "full")
+COUNTING_DIR = "cc"
 MODES = ("shape", "shape_only", "rate")      # variation modes of mu2ecombine.shapes.MODES (repeated: no ROOT import here)
 DEFAULT_INPUTS_PARAM = "hist_files"
 WINDOW_OVERRIDES = ("window_lo", "window_hi", "bin_width")      # optionally with a channel suffix: window_lo.sr
@@ -57,7 +59,7 @@ WINDOW_OVERRIDES = ("window_lo", "window_hi", "bin_width")      # optionally wit
 # (scale.<sample>, ...) are coerced here.
 DEFAULTS = dict(config="", hist_dir="", signal_scale=1., livetime_scale=1., window_lo=None, window_hi=None,
                 bin_width=None, mc_stats=None, plots=None, inputs_param="", allow_unused_inputs=None, npot_scale=1.,
-                poi_lo=None, poi_hi=None, workspace=None, binned=None)
+                poi_lo=None, poi_hi=None, workspace=None, binned=None, counting=None)
 
 _NAME = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -415,27 +417,11 @@ def validate_config(cfg):
         names = set()
         for i, x in enumerate(u.get("lnN", [])):
             path = f"uncertainties.lnN[{i}]"
-            if not c.keys(x, path, required=("name", "processes"), optional=("kappa", "up", "down", "channels"),
-                          v2=("group",)):
+            if not _check_lnN(c, x, path, check_selection, all_procs, channels):
                 continue
-            c.string(x["name"], f"{path}.name", name=True)
-            if "group" in x:
-                c.string(x["group"], f"{path}.group", name=True)
             if x["name"] in names:
                 c.error(path, f"duplicate uncertainty name {x['name']!r}")
             names.add(x["name"])
-            if "kappa" in x:
-                if "up" in x or "down" in x:
-                    c.error(path, "give kappa or up+down, not both")
-                c.number(x["kappa"], f"{path}.kappa", positive=True)
-            elif "up" in x and "down" in x:
-                c.number(x["up"], f"{path}.up", positive=True)
-                c.number(x["down"], f"{path}.down", positive=True)
-            else:
-                c.error(path, "give kappa, or up and down")
-            check_selection(x["processes"], f"{path}.processes", all_procs, "process")
-            if "channels" in x:
-                check_selection(x["channels"], f"{path}.channels", set(channels), "channel")
         for i, x in enumerate(u.get("shape_shift", [])):
             path = f"uncertainties.shape_shift[{i}]"
             if not c.keys(x, path, required=("name",), optional=("shift", "stretch", "about", "processes", "channels",
@@ -509,6 +495,10 @@ def validate_config(cfg):
                                                            if isinstance(r, dict)})
         for n_ in clash:
             c.error("scale_params", f"the rate parameter {n_!r} is also declared in rate_params")
+    if "counting" in cfg:
+        rate_names = {r.get("name") for r in cfg.get("rate_params", []) if isinstance(r, dict)} | {SCALE_PARAMETER} | {
+            f"scale_{p}" for p in all_procs}
+        _check_counting(c, cfg["counting"], "counting", channels, check_selection, all_procs, rate_names)
     if "groups" in cfg:
         g = cfg["groups"]
         if isinstance(g, dict) and g:
@@ -748,6 +738,70 @@ def _check_envelope(c, e, path):
             c.error(f"{path}.force_orders", "expected an object {family: order}")
 
 
+def _check_lnN(c, x, path, check_selection, all_procs, channels):
+    """One lnN entry (uncertainties.lnN, counting.lnN); False if its keys are unusable."""
+    if not c.keys(x, path, required=("name", "processes"), optional=("kappa", "up", "down", "channels"), v2=("group",)):
+        return False
+    c.string(x["name"], f"{path}.name", name=True)
+    if "group" in x:
+        c.string(x["group"], f"{path}.group", name=True)
+    if "kappa" in x:
+        if "up" in x or "down" in x:
+            c.error(path, "give kappa or up+down, not both")
+        c.number(x["kappa"], f"{path}.kappa", positive=True)
+    elif "up" in x and "down" in x:
+        c.number(x["up"], f"{path}.up", positive=True)
+        c.number(x["down"], f"{path}.down", positive=True)
+    else:
+        c.error(path, "give kappa, or up and down")
+    check_selection(x["processes"], f"{path}.processes", all_procs, "process")
+    if "channels" in x:
+        check_selection(x["channels"], f"{path}.channels", set(channels), "channel")
+    return True
+
+
+def _check_counting(c, cnt, path, channels, check_selection, all_procs, rate_names):
+    """The top-level `counting` block: the cut-and-count model written next to the shape model."""
+    if not c.keys(cnt, path, optional=("enabled", "window", "dir", "drop_rate_params", "lnN")):
+        return
+    if "enabled" in cnt:
+        c.boolean(cnt["enabled"], f"{path}.enabled")
+    if "dir" in cnt and c.string(cnt["dir"], f"{path}.dir", name=True) and cnt["dir"] in ("shapes", "figures"):
+        c.error(f"{path}.dir", "would clash with the shape model's own directories")
+    if "window" in cnt:
+        w = cnt["window"]
+        specs = w if isinstance(w, dict) else {None: w}
+        if isinstance(w, dict) and not w:
+            c.error(f"{path}.window", "expected 'optimize', 'full', [lo, hi] or an object {channel: those}")
+        for ch, spec in specs.items():
+            wp = f"{path}.window" + (f".{ch}" if ch is not None else "")
+            if ch is not None and ch not in channels:
+                c.error(wp, f"unknown channel {ch!r} (defined: {', '.join(sorted(channels))})")
+            if isinstance(spec, str):
+                if spec not in COUNTING_WINDOWS:
+                    c.error(wp, f"expected {' or '.join(repr(x) for x in COUNTING_WINDOWS)} or [lo, hi], got {spec!r}")
+            elif isinstance(spec, list):
+                if not (len(spec) == 2 and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in spec)
+                        and spec[0] < spec[1]):
+                    c.error(wp, "expected [lo, hi] with lo < hi")
+            else:
+                c.error(wp, "expected 'optimize', 'full' or [lo, hi]")
+    if "drop_rate_params" in cnt and c.strings(cnt["drop_rate_params"], f"{path}.drop_rate_params"):
+        for n_ in _as_list(cnt["drop_rate_params"]):
+            if n_ not in rate_names:
+                c.error(f"{path}.drop_rate_params", f"unknown rate parameter {n_!r} (defined: {', '.join(sorted(rate_names)) or 'none'})")
+    if "lnN" in cnt:
+        if not isinstance(cnt["lnN"], list):
+            c.error(f"{path}.lnN", "expected a list of lnN entries (they replace those of the same name)")
+        else:
+            seen = set()
+            for i, x in enumerate(cnt["lnN"]):
+                if _check_lnN(c, x, f"{path}.lnN[{i}]", check_selection, all_procs, channels):
+                    if x["name"] in seen:
+                        c.error(f"{path}.lnN[{i}]", f"duplicate uncertainty name {x['name']!r}")
+                    seen.add(x["name"])
+
+
 def _check_rate_fallback(c, r, path):
     if c.keys(r, path, required=("hists", "divide_by")):
         if not (isinstance(r["hists"], list) and r["hists"] and all(isinstance(x, str) and x for x in r["hists"])):
@@ -901,7 +955,8 @@ def parse_overrides(cfg, overrides):
     out.update(lnN={}, window={"lo": {}, "hi": {}, "bin_width": {}}, signal_scale=1., livetime_scale=1.,
                hist_dir=None, mc_stats=None, plots=None, inputs=[], inputs_param=inputs_param_name(cfg, overrides),
                allow_unused_inputs=None, npot_scale=1., poi_lo=None, poi_hi=None, workspace=None, binned=None,
-               shape={h: {} for h in SHAPE_OVERRIDES}, prior={}, envelope={}, data={}, data_model=None)
+               shape={h: {} for h in SHAPE_OVERRIDES}, prior={}, envelope={}, data={}, data_model=None, counting=None,
+               counting_window={})
     for key, value in (overrides or {}).items():
         if value is None or key == "config":
             continue
@@ -966,6 +1021,15 @@ def parse_overrides(cfg, overrides):
                 out["data"][tail or None] = _parse_data_override(value, key, {s_ for s_ in samples})
             else:
                 out["data_model"] = str(value)
+        elif head == "counting" and not tail or head == "counting_window":
+            if cfg["schema"] != SCHEMA:
+                raise ConfigError(f"override {key}: requires schema {SCHEMA!r}")
+            if head == "counting":
+                out["counting"] = _boolean(value, key)
+            else:
+                if tail and tail not in channels:
+                    raise ConfigError(f"override {key}: unknown channel {tail!r} (defined: {', '.join(sorted(channels))})")
+                out["counting_window"][tail or None] = _counting_window(value, key)
         elif head in WINDOW_OVERRIDES:
             if tail and tail not in channels:
                 raise ConfigError(f"override {key}: unknown channel {tail!r} (defined: {', '.join(sorted(channels))})")
@@ -991,7 +1055,7 @@ def parse_overrides(cfg, overrides):
             pass                                              # read by inputs_param_name()
         else:
             known = [f"{p}.<sample>" for p in SAMPLE_OVERRIDES] + ["lnN.<name>"] \
-                + [f"{w}[.<channel>]" for w in WINDOW_OVERRIDES] + list(GLOBAL_OVERRIDES) + [out["inputs_param"]]
+                + [f"{w}[.<channel>]" for w in WINDOW_OVERRIDES] + ["counting_window[.<channel>]"] + list(GLOBAL_OVERRIDES) + [out["inputs_param"]]
             raise ConfigError(f"unknown override {key!r}; available: {', '.join(known)}")
     for c in cfg["channels"]:
         window = (c["observable"]["lo"], c["observable"]["hi"])
@@ -1016,6 +1080,24 @@ def parse_overrides(cfg, overrides):
     if lo >= hi and (out["poi_lo"] is not None or out["poi_hi"] is not None):
         raise ConfigError(f"override poi_lo/poi_hi: the POI range [{lo:g}, {hi:g}] is empty")
     return out
+
+
+def _counting_window(value, key):
+    """'optimize', 'full' or 'lo,hi' (also a [lo, hi] list) -> 'optimize' | 'full' | [lo, hi]."""
+    if isinstance(value, (list, tuple)):
+        parts = list(value)
+    else:
+        text = str(value).strip()
+        if text in COUNTING_WINDOWS:
+            return text
+        parts = [x for x in text.replace(":", ",").split(",") if x.strip()]
+    try:
+        lo, hi = (float(x) for x in parts)
+    except ValueError:
+        lo = hi = None
+    if lo is None or not lo < hi:
+        raise ConfigError(f"override {key}={value!r}: use {', '.join(COUNTING_WINDOWS)} or lo,hi (lo < hi)")
+    return [lo, hi]
 
 
 def _data_text(d):
@@ -1399,6 +1481,19 @@ def describe_config(config):
                            "of each channel is taken from it (wins over data); the channels must exist there", "all channels"))
         knobs.append(_knob("binned", "bool", None, "binned=0/1 for every fitted shape without its own binned.<ch>.<p>",
                            "all fits"))
+        cnt = cfg.get("counting")
+        knobs.append(_knob("counting", "bool", bool(cnt is not None and cnt.get("enabled", True)),
+                           "write the cut-and-count model next to the shape model (<out>/" + (cnt or {}).get("dir", COUNTING_DIR)
+                           + "): one bin per channel in the S/sqrt(S+B)-optimal or given window, shape uncertainties as lnN "
+                           "(counting=1 without a 'counting' block uses the defaults)", "counting model"))
+        gw = (cnt or {}).get("window")
+        knobs.append(_knob("counting_window", "str", gw if isinstance(gw, (str, list)) else None,
+                           "window of every channel's counting model that has no counting_window.<ch>: optimize, full or lo,hi "
+                           "(default: optimize in channels with a signal, the full range in the others)", "counting model"))
+        for cn in dnames:
+            cw = gw.get(cn) if isinstance(gw, dict) else None
+            knobs.append(_knob(f"counting_window.{cn}", "str", cw, "window of the counting model in this channel: optimize, full "
+                               "or lo,hi (edges are moved to the nearest bin edges)", f"channel {cn}"))
     vnames = sorted({v["name"] for c in cfg["channels"] for p in c["processes"] for v in p.get("variations", [])}
                     | {x["name"] for x in unc.get("shape_shift", [])})
     free = set(unc.get("unconstrained", [])) if isinstance(unc.get("unconstrained", []), list) else {unc["unconstrained"]}
@@ -1426,7 +1521,7 @@ def describe_config(config):
                                       for x in cfg.get("rate_params", [])],
                          params=[dict(name=x["name"], mean=x.get("mean", 0.), sigma=x["sigma"]) for x in unc.get("params", [])],
                          groups={g: _as_list(v) for g, v in cfg.get("groups", {}).items()},
-                         scale_params=cfg.get("scale_params"))
+                         scale_params=cfg.get("scale_params"), counting=cfg.get("counting"))
     return dict(schema=cfg["schema"], name=cfg["name"], problems=[], samples=samples, channels=channels, uncertainties=uncertainties,
                 inputs=inputs, knobs=knobs)
 
@@ -1681,6 +1776,7 @@ def _make_model(cfg, ov, overrides, envelope=True, read_data=True, toys=None):
 
     signals = {s["name"] for s in cfg["samples"] if s.get("signal", False)}
     overview, windows, tf_lnN = [], {}, []
+    cc_inputs = {}                  # {channel: {process: rate histogram}}: the MC errors of the counting model's yields
     enames = set()                  # the envelope processes of the model
     if not (signals & {n for n, e in enabled.items() if e}):
         raise ConfigError("no enabled signal sample: mark at least one enabled sample with \"signal\": true")
@@ -1775,6 +1871,7 @@ def _make_model(cfg, ov, overrides, envelope=True, read_data=True, toys=None):
                 ch.add(pname, shape, signal=sname in signals, title=_title(cfg, sname), color=_sample(cfg, sname).get("color"))
             except (mc.ModelError, ValueError) as e:
                 raise ConfigError(f"{where}: {e}") from None
+            cc_inputs.setdefault(chc["name"], {})[pname] = rate_h
             overview.append(dict(channel=chc["name"], process=pname, signal=sname in signals, title=_title(cfg, sname) or pname,
                                  hist=rate_h.Clone(f"_ov_{chc['name']}_{pname}"), color=ch.processes[pname].color))
             yields["yields"][pname] = rate_value if rate_value is not None else _window_yield(rate_h, win["lo"], win["hi"])
@@ -1841,7 +1938,58 @@ def _make_model(cfg, ov, overrides, envelope=True, read_data=True, toys=None):
     model.figure_label = tuple(fl + [None] * (2 - len(fl))) if fl else (cfg["name"], poi.get("reference", {}).get("label"))
     if cfg["schema"] == SCHEMA:                    # schema /1 cards keep their text
         model.header = _header(cfg, ov, info, model)
+    model.counting = _counting_spec(cfg, ov)       # read by make_counting_model() and build()
+    model.counting_inputs = cc_inputs
+    model.counting_units = {c_["name"]: _unit(c_["observable"].get("title")) for c_ in cfg["channels"]}
     return model, info
+
+
+def _counting_spec(cfg, ov):
+    """The counting model to write next to the shape model, or None: {dir, windows {channel: spec or None}, drop_rate_params,
+    lnN} from the config's `counting` block and the `counting`/`counting_window` overrides."""
+    block = cfg.get("counting")
+    on = ov["counting"] if ov["counting"] is not None else (block is not None and block.get("enabled", True))
+    if not on:
+        return None
+    block = block or {}
+    general = block.get("window")
+    windows = {}
+    for c_ in cfg["channels"]:
+        n = c_["name"]
+        spec = general.get(n) if isinstance(general, dict) else general
+        spec = ov["counting_window"].get(None, spec)
+        windows[n] = ov["counting_window"].get(n, spec)
+    return dict(dir=block.get("dir", COUNTING_DIR), windows=windows, drop_rate_params=_as_list(block.get("drop_rate_params", [])),
+                lnN=list(block.get("lnN", [])))
+
+
+def make_counting_model(model, results=None):
+    """(cc, windows): the cut-and-count mu2ecombine Model of the shape `model` built by make_model (one bin per channel, in the
+    window of the `counting` block or overrides; mu2ecombine.counting_model) and {channel: (lo, hi)}. The model's rate
+    parameters named by counting.drop_rate_params are left out and its lnN entries replace those of the same name. The card
+    header is the shape model's plus `Window (<channel>): lo - hi <unit>`. `results` = model.build() (default: build it)."""
+    import mu2ecombine as mc
+    spec = getattr(model, "counting", None)
+    if spec is None:
+        raise ConfigError("the config has no counting model: add a 'counting' block or pass counting=1")
+    cc, windows = mc.counting_model(model, results, windows=spec["windows"], inputs=model.counting_inputs,
+                                    name=f"{model.name}_cc")
+    drop = set(spec["drop_rate_params"])
+    cc.rate_params = [r for r in cc.rate_params if r[0] not in drop]
+    cc.frozen = [n for n in cc.frozen if n not in drop]
+    replaced = {x["name"] for x in spec["lnN"]}
+    cc.nuisances = [n for n in cc.nuisances if not (n.kind == "lnN" and n.name in replaced)]
+    for x in spec["lnN"]:
+        cc.lnN(x["name"], x.get("kappa", (x.get("up"), x.get("down"))), processes=_sel(x["processes"]),
+               channels=_sel(x.get("channels", "*")), group=x.get("group"))
+    base, units = model.header, model.counting_units
+
+    def header(res):
+        lines = list(base(res) if callable(base) else base) or ["Combine model written by mu2estat.config_builder"]
+        return lines + [f"Window ({ch}): {lo:.2f} - {hi:.2f}" + (f" {units[ch]}" if units.get(ch) else "")
+                        for ch, (lo, hi) in windows.items()]
+    cc.header = header
+    return cc, windows
 
 
 def _sum(hists):
@@ -2324,6 +2472,9 @@ def build(outdir, config="", **overrides):
     plots = True if plots is None else _boolean(plots, "plots")
     os.makedirs(outdir, exist_ok=True)
     warnings = []
+    if model.counting is not None:       # build once: the counting model is derived from the same fits
+        results = model.build()
+        model.build = lambda: results
     try:
         model.write(outdir, plots=plots)
     except Exception as e:                       # the model files are written before the figures
@@ -2340,6 +2491,13 @@ def build(outdir, config="", **overrides):
         figures = sorted(os.path.join(figdir, f) for f in os.listdir(figdir) if f.endswith(".png")) if os.path.isdir(figdir) else []
     info["plots"] = plots
     _record_fits(outdir, info)
+    if model.counting is not None:
+        cc, windows = make_counting_model(model, results)
+        cc_dir = os.path.join(outdir, model.counting["dir"])
+        summary = cc.write(cc_dir, plots=False, shapes=False)
+        info["counting"] = dict(dir=cc_dir, windows={ch: list(w) for ch, w in windows.items()},
+                                channels={ch: {p: pr["rate"] for p, pr in c_["processes"].items()}
+                                          for ch, c_ in summary["channels"].items()})
     dropped = _dropped_processes(outdir, info)
     if dropped:
         info["dropped_processes"] = dropped

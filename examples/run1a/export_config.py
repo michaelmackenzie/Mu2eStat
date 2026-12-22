@@ -19,7 +19,7 @@ the shape sets, UNCUT_SHAPE_SETS): the signal and DIO are templates, the other c
 cosmic/RPC/pbar with the sparse-MC uniform fallback, endpoint / exp_poly for the RMC, the mu- --> e- RMC fit from 98 MeV/c),
 the cosmic shape also uses the CRV-tagged set + 1000. `--functions` (unbinned fits, signal DSCB) and `--rmc-power` /
 `--rmc-endpoint` (the spectrum variations and their priors) are exported too. The DIO tail (`tail`: generated spectrum x response
-above 102 MeV/c, FIT_TAIL_MODEL=none switches it off) and the cosmic `rate_fallback` are exported. The background envelope (`--envelope`, explicit families and thresholds) and the MDS data samples are exported. Not yet: control regions. FIT_* environment variables that build_model.py
+above 102 MeV/c, FIT_TAIL_MODEL=none switches it off) and the cosmic `rate_fallback` are exported. The background envelope (`--envelope`, explicit families and thresholds) and the MDS data samples are exported. The cut-and-count model (`counting`, build_model.py without --no-cc; `--no-counting` leaves it out) is exported too. Not yet: control regions. FIT_* environment variables that build_model.py
 reads (FIT_SHAPE_RANGE_<COMP>, FIT_SHAPE_SETS_<COMP>, FIT_RMC_SHAPE, ...) are honoured the same way, so a variant of the
 analysis model can be exported. One config per model flavour: there are no variants; `--rmc-free` gives the flavour with a
 floating RMC rate (rmcNorm).
@@ -170,10 +170,11 @@ def data_sample_entries(samples):
 
 def export(analysis_dir, process, selections, rmc_free=False, exposure_name="run1a", two_bb=False, reference=None,
            name=None, hist_dir=HIST_DIR, functions=False, rmc_power="off", rmc_endpoint="off", envelope=False,
-           data_samples=False):
+           data_samples=False, counting=True):
     """The config (a dict) of the model `build_model.py -p <process> -s "<selections>" [--rmc-free] [--envelope]` builds.
     envelope: the background envelope of every non-control channel (and `lumi` does not apply to it); data_samples: the MDS
-    data ensembles as samples (data source `sample`)."""
+    data ensembles as samples (data source `sample`). counting: the `counting` block of build_model.py's cut-and-count model
+    (optimized window; with a floating RMC rate the counting model has no control region and keeps the rmcN prior)."""
     samples, bm = load_analysis(analysis_dir)
     exposure = samples.Exposure(exposure_name, two_bb)
     if reference:
@@ -239,6 +240,18 @@ def export(analysis_dir, process, selections, rmc_free=False, exposure_name="run
         "groups": {"mcstat": "mcstat_*"},
         "uncertainties": {"lnN": lnN, "mc_stats": False},
     }
+    if counting:
+        cfg["counting"] = {"window": "optimize"}
+        if rmc_free:
+            # build_model.py: a single bin cannot constrain a free RMC rate, so the counting model keeps the rmcN prior
+            rec_cc = Recorder()
+            samples.rate_uncertainties(rec_cc, rmc_floating=False, data_driven=["env"] if envelope else [])
+            lnN_cc = [x for x in rec_cc.lnN_ if any(_applies(p, x["processes"]) for p in present)]
+            for x in lnN_cc:
+                if x["group"] is None:
+                    del x["group"]
+            cfg["counting"]["drop_rate_params"] = [r["name"] for r in rate_params]
+            cfg["counting"]["lnN"] = [x for x in lnN_cc if x not in lnN]
     if "free" in (rmc_power, rmc_endpoint):
         cfg["uncertainties"]["unconstrained"] = [n for n, m in (("RMCPower", rmc_power), ("RMCEndpoint", rmc_endpoint))
                                                  if m == "free"]
@@ -273,6 +286,7 @@ def main(argv=None):
                    help="RMCPower spectrum variations of the 0n RMC and their prior (build_model.py default: off without a "
                         "charge-inverted region)")
     p.add_argument("--rmc-endpoint", choices=("off", "constrained", "free"), default="off")
+    p.add_argument("--no-counting", action="store_true", help="no `counting` block (build_model.py --no-cc)")
     p.add_argument("--exposure", default="run1a", choices=("run1a", "run2"))
     p.add_argument("--2bb", dest="two_bb", action="store_true", help="the 2BB duty cycle and POT rate and the .m2 inputs")
     p.add_argument("--reference", type=float, help="branching fraction at r = 1 (default: the analysis')")
@@ -282,7 +296,8 @@ def main(argv=None):
     p.add_argument("-o", "--output", required=True, help="output file (a directory with --all)")
     args = p.parse_args(argv)
     common = dict(exposure_name=args.exposure, two_bb=args.two_bb, reference=args.reference, hist_dir=args.hist_dir,
-                  functions=args.functions, rmc_power=args.rmc_power, rmc_endpoint=args.rmc_endpoint)
+                  functions=args.functions, rmc_power=args.rmc_power, rmc_endpoint=args.rmc_endpoint,
+                  counting=not args.no_counting)
     if args.all:
         os.makedirs(args.output, exist_ok=True)
         for name, kw in EXAMPLES:

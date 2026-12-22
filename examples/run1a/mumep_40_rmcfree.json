@@ -350,5 +350,27 @@
    }
   ],
   "mc_stats": false
+ },
+ "counting": {
+  "window": "optimize",
+  "drop_rate_params": [
+   "rmcNorm"
+  ],
+  "lnN": [
+   {
+    "name": "lumi",
+    "kappa": 1.1,
+    "processes": [
+     "!cosmic*"
+    ],
+    "group": "rate"
+   },
+   {
+    "name": "rmcN",
+    "kappa": 1.079,
+    "processes": "rmc*",
+    "group": "rate"
+   }
+  ]
  }
 }

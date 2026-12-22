@@ -344,5 +344,8 @@
    }
   ],
   "mc_stats": false
+ },
+ "counting": {
+  "window": "optimize"
  }
 }
