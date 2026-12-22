@@ -99,7 +99,7 @@ The same parameters go through the MCP `run_task` tool and the Mu2eBO kit. Metri
 model of the config, Asimov limit) into `<out>/check_c<rank>/`. The sample files are re-filled for all N candidates in one
 pass (one event loop per input file) into minimal files (only the Norm tree, the set records, the new sets and the
 directories the config reads: a small fraction of the input size), and the models and limits run `jobs` at a time
-(default 2, at most 8; one process and one Combine thread each). Keep the total core budget in mind when raising `jobs`. The refill uses a free
+(default 2, at most 8; one process and one Combine thread each). Keep the total core budget in mind when raising `jobs`. The checks build the models with `plots=0` (no pre-fit figures; add `plots=1` to `overrides` to get them), which changes no number. A candidate whose cut fails does not stop the others. The refill uses a free
 set number (`check_out_set`, default the first unused from 5000). The ranking of the optimizer is by the test figure of
 merit; the limits of the checks are the final judge (the figure of merit counts only the signal region window).
 

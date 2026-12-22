@@ -333,7 +333,7 @@ class ParallelChecks(unittest.TestCase):
         cands = [dict(workdir=os.path.join(self.dir.name, "g"), cut="trk_t0 > 900"),
                  dict(workdir=os.path.join(self.dir.name, "b"), cut="trk_bogus > 1")]
         res = st.check_candidates(self.cfg, cands, "40", "41", jobs=1, **self.opts)
-        self.assertEqual([r["status"] for r in res], ["error", "error"])                # the refill is one pass: a bad cut stops it
+        self.assertEqual([r["status"] for r in res], ["success", "error"])              # a bad cut does not stop the others
         self.assertIn("trk_bogus", res[1]["message"])
         res = st.check_candidates(self.cfg, [dict(workdir=os.path.join(self.dir.name, "x"), cut="1")], "99", "41", jobs=1,
                                   **self.opts)

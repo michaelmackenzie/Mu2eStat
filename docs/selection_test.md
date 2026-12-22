@@ -69,7 +69,7 @@ a histogram path anywhere in the config that the walk did not account for is an 
 `keep=all` then). `sys_<set>` of a re-filled set (`copy_variations`) is read from the input and written as `sys_<out>`.
 The Norm tree reader (`Mu2eEvtAnaFile.norm`), `config_builder` and `mu2ecombine` read minimal files like full ones; the limits
 are identical (tested bin by bin and on the limits). The savings are the input's size minus a few directories: for the
-Run 1A-like bi test (set 75), the signal file is 20 MB instead of 200+ MB (see the table in the PR notes).
+MDC2025bi test (set 75) the files are a few percent of the input (numbers in the fast-checks validation notes).
 
 ## Several cuts in one pass
 
@@ -95,9 +95,7 @@ reports = refill.refill(files, "refilled/", [{"in_set": 75, "out_set": 175, "cut
 refill.compare_sets(files[0], 75, reports[0]["output"], 175)      # bin-by-bin comparison of the shared histograms
 ```
 
-Several cuts in one pass: `refill.refill_multi(files, plans, base_dir=...)` takes a list of plans (`outdir`, `specs`, `keep`,
-`keep_sets`, `copy_variations`) and fills all of them in one event loop per input file (the cuts are columns of one
-RDataFrame); the results are those of separate `refill` calls.
+Several cuts in one pass: `refill.refill_multi` ([below](#several-cuts-in-one-pass)).
 
 ## Task `selection_test`
 
@@ -191,12 +189,3 @@ directories to keep, e.g. `trk_12,evt_75`) select the contents of the re-filled 
 | `MC_PDG_0` | `trk_mc_pdg` |  |
 | `MC_PDG_1` | `fabs(trk_mc_pdg)` |  |
 | `MC_PSig` | `(trk_momerr > 0.) ? trk_mc_dp / trk_momerr : -999.` |  |
-
-## Several candidates: `check_candidates`
-
-`mu2estat.studies.selection_test.check_candidates(model, candidates, in_set, out_set, jobs=2, ...)` tests several cuts of the
-same set: `candidates` is a list of `{workdir, cut}`. The sample files are re-filled for all candidates together (one event
-loop and one JIT compilation per input file, minimal output files by default), then the models are built and the limits
-run for `jobs` candidates at a time, each in its own process with one thread (`jobs` default 2, at most 8). It returns one
-result per candidate, identical to what `selection_test` gives for that cut alone (also in `<workdir>/result.json`). The
-task `optimize_selection` uses it for `check_top_n` (parameter `jobs`, [optimize.md](optimize.md)).

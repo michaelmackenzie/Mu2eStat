@@ -324,15 +324,19 @@ def check_candidates(model, candidates, in_set, out_set, overrides="", jobs=2, k
     if ctxs:
         ks = sorted(ctxs)
         base = ctxs[ks[0]]["base"]
+        files = ctxs[ks[0]]["files"]
         try:
-            reps = rf.refill_multi(ctxs[ks[0]]["files"], [ctxs[k]["plan"] for k in ks], base_dir=base,
-                                   overwrite=overwrite)
+            reps = rf.refill_multi(files, [ctxs[k]["plan"] for k in ks], base_dir=base, overwrite=overwrite)
+            todo = list(zip(ks, reps))
         except rf.RefillError as e:
+            # one bad candidate must not stop the others: nothing was written, so refill them one by one
+            todo = []
             for k in ks:
-                results[k] = _write_result(ctxs[k]["workdir"], result("error", str(e)))
-            ks = []
-        else:
-            ks = list(zip(ks, reps))
+                try:
+                    todo.append((k, rf.refill_multi(files, [ctxs[k]["plan"]], base_dir=base, overwrite=overwrite)[0]))
+                except rf.RefillError as e1:
+                    results[k] = _write_result(ctxs[k]["workdir"], result("error", str(e1)))
+        ks = todo
         _run_finish(model, ctxs, ks, lim, jobs, results)
     return results
 

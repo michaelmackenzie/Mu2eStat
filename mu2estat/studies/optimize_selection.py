@@ -132,10 +132,12 @@ def optimize_selection(model, workdir, variables="", in_set="", window="", obser
         paths = [p for plist in parts.values() for p, _ in plist]
         out_set = check_out_set or free_out_set(paths, ds.info["set"])
         checked = cands[:int(check_top_n)]
+        # the checks need the limit, not the pre-fit figures (they cost ~2 s per candidate): plots=0 unless the overrides say
+        check_ov = overrides if re.search(r"(^|\s)plots=", overrides or "") else f"{overrides or ''} plots=0".strip()
         wds = [os.path.join(workdir, f"check_c{c['rank']}") for c in checked]
         # one refill pass for all the candidates (one event loop per file), minimal output files, models and limits in parallel
         results = check_candidates(model, [dict(workdir=wd, cut=c["cpp"]) for wd, c in zip(wds, checked)],
-                                   in_set=ds.info["set"], out_set=out_set, overrides=overrides, jobs=jobs, cl=cl, data=data,
+                                   in_set=ds.info["set"], out_set=out_set, overrides=check_ov, jobs=jobs, cl=cl, data=data,
                                    mask_channels=mask_channels, extra_args=extra_args, timeout=timeout)
         for c, wd, r in zip(checked, wds, results):
             c["check"] = dict(status=r["status"], message=r["message"], workdir=wd)
