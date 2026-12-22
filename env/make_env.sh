@@ -1,23 +1,25 @@
 #!/usr/bin/env bash
 # Build the Combine + Mu2eStat conda environment into a prefix. See env/PUBLISH.md.
 #
-#   env/make_env.sh [--dry-run] [--lock] [--ref TAG_OR_COMMIT] [--micromamba PATH] [--cache DIR] PREFIX
+#   env/make_env.sh [--dry-run] [--lock] [--base | --ref TAG_OR_COMMIT] [--micromamba PATH] [--cache DIR] PREFIX
 #
 #   PREFIX        where to create the environment (required; there is no default). About 3.5 GB.
 #   --dry-run     print the commands without running them (nothing is created)
 #   --lock        create from env/linux-64.explicit.txt (the tested 311 packages) instead of solving env/environment.yml
 #   --ref REF     install Mu2eStat from this tag/commit of this repository (default: the current checkout, as it is)
+#   --base        base environment only: no Mu2eStat inside (use env/make_release.sh for versioned code releases on top)
 #   --micromamba  micromamba executable (default: the one on PATH)
 #   --cache DIR   package cache (MAMBA_ROOT_PREFIX; default: <PREFIX>.pkgs, removed at the end)
 # No set -e before the checks below: failures are reported with a message and a non-zero exit.
 
-usage() { sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
-DRY=0; LOCK=0; REF=""; MM="micromamba"; CACHE=""; PREFIX=""
+DRY=0; LOCK=0; BASE=0; REF=""; MM="micromamba"; CACHE=""; PREFIX=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) DRY=1 ;;
         --lock) LOCK=1 ;;
+        --base) BASE=1 ;;
         --ref) REF="${2:?--ref needs a value}"; shift ;;
         --micromamba) MM="${2:?--micromamba needs a value}"; shift ;;
         --cache) CACHE="${2:?--cache needs a value}"; shift ;;
@@ -57,7 +59,9 @@ else
 fi
 
 # (b) Mu2eStat, non-editable, no dependencies from pip (conda provides them)
-if [ -n "$REF" ]; then
+if [ "$BASE" = 1 ]; then
+    SHA=""; echo "+ (base environment: Mu2eStat not installed)"
+elif [ -n "$REF" ]; then
     SHA="$(git -C "$REPO" rev-parse --verify "$REF^{commit}" 2>/dev/null)"
     if [ -z "$SHA" ] && [ "$DRY" = 0 ]; then echo "error: unknown ref $REF in $REPO" >&2; exit 2; fi
     run "$PREFIX/bin/python" -m pip install --no-deps "git+file://$REPO@${SHA:-$REF}"
@@ -75,13 +79,17 @@ smoke() {
     fi
 }
 smoke combine --help
-smoke python -c "import mu2ecombine, mu2estat, ROOT, uproot"
-smoke python -m mu2estat list
-smoke python -m mu2estat env
+if [ "$BASE" = 1 ]; then
+    smoke python -c "import ROOT, uproot, numpy, scipy, matplotlib, fastmcp"
+else
+    smoke python -c "import mu2ecombine, mu2estat, ROOT, uproot"
+    smoke python -m mu2estat list
+    smoke python -m mu2estat env
+fi
 
 # (c2) files for users: the setup script at the top of the prefix, examples and docs under share/mu2estat
 echo "+ install setup_mu2estat.sh, examples/, docs/, README.md into $PREFIX"
-if [ "$DRY" = 0 ]; then
+if [ "$DRY" = 0 ] && [ "$BASE" = 0 ]; then
     SRC="$REPO"
     if [ -n "$REF" ]; then   # ship the files of the tagged version, not of the working tree
         SRC="$(mktemp -d)"; git -C "$REPO" archive "$SHA" | tar -x -C "$SRC" || { echo "FAILED: git archive $SHA" >&2; exit 1; }
@@ -102,8 +110,9 @@ if [ "$DRY" = 0 ]; then
         echo "cms-combine:    $(pkgver cms-combine)"
         echo "root_base:      $(pkgver root_base)"
         echo "python:         $("$PREFIX/bin/python" -c 'import platform; print(platform.python_version())')"
+        if [ "$BASE" = 1 ]; then echo "mu2estat:       none (base environment; releases from env/make_release.sh)"; else
         echo "mu2estat:       $("$PREFIX/bin/python" -c 'import mu2estat; print(mu2estat.__version__)')"
-        echo "mu2estat git:   ${SHA:-unknown}${REF:+ (ref $REF)}"
+        echo "mu2estat git:   ${SHA:-unknown}${REF:+ (ref $REF)}"; fi
         echo "built from:     $([ "$LOCK" = 1 ] && echo "env/linux-64.explicit.txt (explicit lock)" || echo "env/environment.yml (solved)")"
         echo "packages:       $(ls "$PREFIX/conda-meta"/*.json | wc -l)"
     } > "$PREFIX/MANIFEST.txt"
@@ -119,5 +128,5 @@ To publish it read-only in a shared area, as the owner:
   chmod -R a+rX,go-w "$PREFIX"            # everyone can read and run; nobody but the owner can write
   chmod -R a-w "$PREFIX"                  # optional: also remove the owner's write bit (needs chmod -R u+w to update)
   ls -ld "$PREFIX" "$PREFIX/bin/combine"  # check; test as another user: PATH=$PREFIX/bin:\$PATH python -m mu2estat env
-Users then do:  source $PREFIX/setup_mu2estat.sh     (PATH only, no conda activate)
+Users then do:  source $PREFIX/setup_mu2estat.sh     (PATH only, no conda activate; with --base: make a release first)
 MSG

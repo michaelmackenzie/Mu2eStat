@@ -34,7 +34,7 @@ wins, in this order (`mu2ecombine.physics.header_candidates()` lists them; the e
 The toy builder and the tasks do not need it. How samples are normalized from the Norm tree of an ntuple
 (`Sample.from_ngen`, `Sample.from_livetime`) is described in [docs/mu2ecombine.md](docs/mu2ecombine.md).
 
-**Using a release?** `source <release>/setup_mu2estat.sh` replaces the two `export` lines, and
+**Using a release?** `source <releases>/setup_mu2estat.sh [version]` replaces the two `export` lines, and
 [docs/workflow.md](docs/workflow.md) walks through the whole chain: new dataset, histograms (Mu2eEvtAna), model, limits.
 
 ## Quick start
@@ -204,8 +204,10 @@ not of `limits`: a study that wants it adds a step with `fixed: {"task": "signif
 
 ## Releases
 
-A release is the Combine environment with a tagged Mu2eStat installed in it, plus `setup_mu2estat.sh`, `MANIFEST.txt` and
-`share/mu2estat/` (docs, examples), built by `env/make_env.sh --lock --ref <tag> <prefix>`; see [env/PUBLISH.md](env/PUBLISH.md).
+A shared installation is one base Combine environment plus versioned code releases on top of it (a few MB each):
+`source <releases>/setup_mu2estat.sh [vX.Y.Z | list]` sets up a version (default: `current`). Releases are made with
+`env/make_release.sh --ref <tag> --env <base prefix> <releases>` and the base with `env/make_env.sh --lock --base <prefix>`;
+see [env/PUBLISH.md](env/PUBLISH.md). (`make_env.sh` without `--base` still makes one full prefix per version.)
 
 ## Tests
 

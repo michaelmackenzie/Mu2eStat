@@ -31,7 +31,8 @@ or reproduce the tested environment exactly from the lock file (linux-64 only; t
 Refresh the lock file after changing the spec with
 `micromamba env export --explicit -p "$ENVS/mu2estat" > env/linux-64.explicit.txt`.
 
-For a shared, read-only installation built with `env/make_env.sh`, see [PUBLISH.md](PUBLISH.md).
+For a shared, read-only installation (a base environment plus versioned releases made with `env/make_release.sh`,
+used with `source <releases>/setup_mu2estat.sh [version]`), see [PUBLISH.md](PUBLISH.md).
 
 ## Activate it
 

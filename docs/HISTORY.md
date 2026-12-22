@@ -1,5 +1,11 @@
 # History
 
+- **2026-12-22**: version 0.3.0. Shared installations as a base Combine environment plus versioned code releases:
+  `env/make_release.sh` (pip --target release with docs, examples, the two Mu2eEvtAna headers, ENV and MANIFEST; smoke test;
+  read-only), `env/setup_release.sh` (installed as `<releases>/setup_mu2estat.sh`; `source ... [vX.Y.Z|list]`),
+  `env/make_env.sh --base` (environment without Mu2eStat inside). PUBLISH.md describes the layout and how to convert an
+  existing environment. No change to the packages.
+
 - **2026-12-21**: config-builder samples can take their files from a workflow step: `"input": "<pattern>"` instead of
   `files`, matched on the file basename (`config_builder.resolve_inputs`, shared by the builder and the kit `check`); the
   input files arrive in the kit's `input_param` (default `hist_files`; config/override key `inputs_param`), unmatched samples,
