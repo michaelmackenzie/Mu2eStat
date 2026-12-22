@@ -43,6 +43,12 @@ needs_sc = unittest.skipUnless(HAVE_SC, "needs a Mu2eEvtAna clone (MU2EEVTANA_DI
 needs_combine = unittest.skipUnless(HAVE and HAVE_SC and HAVE_COMBINE, "needs a Combine environment")
 
 
+def LD(*a, **k):
+    """load_dataset with no fixed preselection unless asked (the toy files have no trigger/charge branches)."""
+    k.setdefault("preselection", "none")
+    return op.load_dataset(*a, **k)
+
+
 def random_events(seed, n=300, complex_bkg=False):
     rng = np.random.default_rng(seed)
     counts = rng.integers(0, 4, n)
@@ -172,7 +178,7 @@ class ToyBase(unittest.TestCase):
 class Toy(ToyBase):
     def test_known_optimum(self):
         specs = op.parse_variables(self.VARS)
-        ds = op.load_dataset(self.cfg, specs)
+        ds = LD(self.cfg, specs)
         res = op.optimize(ds, top_n=3)
         best = res["candidates"][0]
         cuts = {c["name"]: c for c in best["cuts"]}
@@ -192,19 +198,19 @@ class Toy(ToyBase):
 
     def test_window_and_normalization(self):
         specs = op.parse_variables(self.VARS[:1])
-        ds = op.load_dataset(self.cfg, specs)
+        ds = LD(self.cfg, specs)
         sig = self.sig
         in_win = (sig["trk_p"] >= 102.) & (sig["trk_p"] <= 107.)
         w = ds.info["normalization"]["signal"]
         scale = 1e18 * 1e-15 / T.N_GEN
         self.assertAlmostEqual(float(ds.events.w_sig.sum()), in_win.sum() * scale, delta=1e-9 * scale * in_win.sum())
         self.assertEqual(ds.info["window"], [102., 107.])
-        ds2 = op.load_dataset(self.cfg, specs, window=[103., 106.])
+        ds2 = LD(self.cfg, specs, window=[103., 106.])
         self.assertLess(ds2.events.size, ds.events.size)
 
     def test_split_and_fom_on_both_halves(self):
         specs = op.parse_variables(self.VARS)
-        ds = op.load_dataset(self.cfg, specs)
+        ds = LD(self.cfg, specs)
         res = op.optimize(ds, top_n=1)
         c = res["candidates"][0]
         cuts = op.make_cuts(specs)
@@ -236,14 +242,14 @@ class Toy(ToyBase):
         # an expression variable (no tree alias) still gets a valid JSON cut
         specs = op.parse_variables(self.VARS + [{"var": "trk.n_st_inter", "expr": "trk_nst_down + trk_nst_up",
                                                  "type": "discrete", "range": [0, 3]}])
-        res = op.optimize(op.load_dataset(self.cfg, specs), top_n=2)
+        res = op.optimize(LD(self.cfg, specs), top_n=2)
         doc = op.selection_json(res["candidates"], 9500, name_prefix="t")
         self.assertEqual([s["id"] for s in doc["sets"]], [9500, 9501])
         op.selection_config().loads(json.dumps(doc))
         self.assertTrue(all(s["hists"] == ["trk", "trs"] for s in doc["sets"]))
         # the JSON set selects the same signal-region events and weights as the optimizer's mask (alias variables only)
         # drop the expression variable from this comparison: re-run without it
-        res = op.optimize(op.load_dataset(self.cfg, op.parse_variables(self.VARS)), top_n=2)
+        res = op.optimize(LD(self.cfg, op.parse_variables(self.VARS)), top_n=2)
         doc = op.selection_json(res["candidates"], 9500)
         scale = 1e18 / T.N_GEN
         for k, c in enumerate(res["candidates"]):
@@ -259,7 +265,7 @@ class Toy(ToyBase):
 
     def test_cpp_strings(self):
         specs = op.parse_variables(self.VARS)
-        ds = op.load_dataset(self.cfg, specs)
+        ds = LD(self.cfg, specs)
         c = op.optimize(ds, top_n=1)["candidates"][0]
         self.assertIn("Sum(trk_upstream_dts >= ", c["cpp"])
         self.assertIn("trk_qual > ", c["cpp"])
@@ -279,7 +285,7 @@ class Toy(ToyBase):
         decl = [{"var": "trk.pid", "type": "lower", "range": [-1., 1.],
                  "condition": {"var": "trk.cluster_e", "le": 0., "mode": "or"}}]
         specs = op.parse_variables(decl)
-        ds = op.load_dataset(self.cfg, specs)
+        ds = LD(self.cfg, specs)
         cuts = op.make_cuts(specs)
         cuts[0].applied, cuts[0].cut_lo = True, 0.5
         mask = core.pass_mask(cuts, ds.events)
@@ -301,25 +307,25 @@ class Toy(ToyBase):
 
     def test_flat_samples_and_sidebands(self):
         specs = op.parse_variables(self.VARS[:1])
-        ds = op.load_dataset(self.cfg, specs, window=[103., 106.], flat_samples=["dio"], flat_window=[100., 110.])
+        ds = LD(self.cfg, specs, window=[103., 106.], flat_samples=["dio"], flat_window=[100., 110.])
         p = np.asarray(self.bkg["trk_p"], np.float64)
         n_flat = ((p >= 100.) & (p <= 110.)).sum()
         scale = 1e18 / T.N_GEN * 1e-8 * 3. / 10.
         self.assertAlmostEqual(float(np.real(ds.events.w_bkg).sum()), n_flat * scale, delta=1e-9 * n_flat * scale)
-        ds = op.load_dataset(self.cfg, specs, window=[103., 106.], sidebands=[[100., 103.], [106., 110.]], sideband_extrap=1.8)
+        ds = LD(self.cfg, specs, window=[103., 106.], sidebands=[[100., 103.], [106., 110.]], sideband_extrap=1.8)
         self.assertTrue(np.iscomplexobj(ds.events.w_bkg))
         n_side = (((p >= 100.) & (p < 103.)) | ((p > 106.) & (p <= 110.))).sum()
         self.assertAlmostEqual(float(np.imag(ds.events.w_bkg).sum()), n_side * 1e18 / T.N_GEN * 1e-8, delta=1e-6 * n_side * 1e10)
         res = op.optimize(ds, sideband_extrap=1.8, top_n=1)
         self.assertGreater(res["candidates"][0]["fom_full"], 0.)
         with self.assertRaises(op.OptimizeError):
-            op.load_dataset(self.cfg, specs, sidebands=[[100., 103.]])           # no default extrapolation factor
+            LD(self.cfg, specs, sidebands=[[100., 103.]])           # no default extrapolation factor
         with self.assertRaises(op.OptimizeError):
-            op.load_dataset(self.cfg, specs, flat_samples=["dio"])               # needs flat_window
+            LD(self.cfg, specs, flat_samples=["dio"])               # needs flat_window
 
     def test_random_grid(self):
         specs = op.parse_variables(self.VARS)
-        ds = op.load_dataset(self.cfg, specs)
+        ds = LD(self.cfg, specs)
         res = op.optimize(ds, n_grid=300, top_n=1)
         self.assertTrue(0 < len(res["grid"]) <= 300)
         self.assertTrue(all(0. <= g["eff"] <= 1. for g in res["grid"]))
@@ -343,7 +349,7 @@ class Errors(ToyBase):
                {"var": "trk.upstream_dts", "type": "lower", "range": [0, 1]},                  # array needs a window
                {"var": "trk.upstream_dts", "type": "veto_window", "range": [0, 100]},          # step missing
                {"var": "trk.upstream_dts", "type": "veto_window", "range": [0, 100], "step": 30.},   # not a divisor
-               {"var": "trk.p", "type": "both", "range": [0, 1], "condition": {"var": "trk.t0", "le": 1}},
+               {"var": "trk.p", "type": "both", "range": [0, 1], "condition": {"var": "trk.t0", "le": 1, "mode": "maybe"}},
                {"var": "trk.p", "type": "lower", "range": [0, 1], "extra": 1}]
         for d in bad:
             with self.assertRaises(op.OptimizeError, msg=str(d)):
@@ -361,10 +367,10 @@ class Errors(ToyBase):
                 json.dump(T.toy_config(hist), f)
             specs = op.parse_variables(self.VARS[:2])
             with self.assertRaises(op.OptimizeError) as cm:
-                op.load_dataset(cfg, specs)
+                LD(cfg, specs)
             self.assertIn("trk_upstream_dts", str(cm.exception))
             # a scalar-only declaration works on the same files
-            op.load_dataset(cfg, op.parse_variables(self.VARS[:1]))
+            LD(cfg, op.parse_variables(self.VARS[:1]))
 
     def test_missing_normalization(self):
         with tempfile.TemporaryDirectory() as d:
@@ -373,7 +379,7 @@ class Errors(ToyBase):
             with open(cfg, "w") as f:
                 json.dump(T.toy_config(hist), f)
             with self.assertRaises(op.OptimizeError) as cm:
-                op.load_dataset(cfg, op.parse_variables(self.VARS[:1]))
+                LD(cfg, op.parse_variables(self.VARS[:1]))
             self.assertIn("Nothing is estimated", str(cm.exception))
 
     def test_no_signal_sample(self):
@@ -383,19 +389,19 @@ class Errors(ToyBase):
         with open(path, "w") as f:
             json.dump(cfg, f)
         with self.assertRaises(op.OptimizeError):
-            op.load_dataset(path, op.parse_variables(self.VARS[:1]))
+            LD(path, op.parse_variables(self.VARS[:1]))
 
     def test_unknown_samples_and_set(self):
         specs = op.parse_variables(self.VARS[:1])
         with self.assertRaises(op.OptimizeError):
-            op.load_dataset(self.cfg, specs, samples=["nope"])
+            LD(self.cfg, specs, samples=["nope"])
         with self.assertRaises(op.OptimizeError) as cm:
-            op.load_dataset(self.cfg, specs, set_id=99, window=[102., 107.])
+            LD(self.cfg, specs, set_id=99, window=[102., 107.])
         self.assertIn("trs_99", str(cm.exception))
 
     def test_base_selection_errors_and_clash(self):
         specs = op.parse_variables(self.VARS[:1])
-        res = op.optimize(op.load_dataset(self.cfg, specs), top_n=1)
+        res = op.optimize(LD(self.cfg, specs), top_n=1)
         with tempfile.TemporaryDirectory() as d:
             base = os.path.join(d, "base.json")
             with open(base, "w") as f:
@@ -420,7 +426,7 @@ class Task(ToyBase):
 
     def test_task_runs_and_writes(self):
         with tempfile.TemporaryDirectory() as wd:
-            res = tasks.run_task("optimize_selection", self.cfg, wd, {"variables": json.dumps(self.VARS), "top_n": "2",
+            res = tasks.run_task("optimize_selection", self.cfg, wd, {"variables": json.dumps(self.VARS), "preselection": "none", "top_n": "2",
                                                                       "first_id": "9300"})
             self.assertEqual(res["status"], "success", res["message"])
             md = res["metadata"]
@@ -448,13 +454,13 @@ class Task(ToyBase):
             path = os.path.join(wd, "vars.json")
             with open(path, "w") as f:
                 json.dump(self.VARS[:1], f)
-            res = tasks.run_task("optimize_selection", self.cfg, os.path.join(wd, "w"), {"variables": path})
+            res = tasks.run_task("optimize_selection", self.cfg, os.path.join(wd, "w"), {"variables": path, "preselection": "none"})
             self.assertEqual(res["status"], "success", res["message"])
 
     @needs_combine
     def test_check_top_n_runs_selection_test(self):
         with tempfile.TemporaryDirectory() as wd:
-            res = tasks.run_task("optimize_selection", self.cfg, wd, {"variables": json.dumps(self.VARS), "top_n": "1",
+            res = tasks.run_task("optimize_selection", self.cfg, wd, {"variables": json.dumps(self.VARS), "preselection": "none", "top_n": "1",
                                                                       "check_top_n": "1", "timeout": "120"})
             self.assertEqual(res["status"], "success", res["message"])
             self.assertIn("limit_exp_0_c1", res["metadata"], res["metadata"].get("warnings"))

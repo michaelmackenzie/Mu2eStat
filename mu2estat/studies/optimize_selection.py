@@ -31,6 +31,20 @@ def _list(text, what, n=None):
     return val
 
 
+def _presel(text):
+    """The preselection option: 'legacy', 'none', or a JSON list (parsed by mu2estat.optimize)."""
+    return text if text is not None and str(text).strip() else "legacy"
+
+
+def _max_entries(text):
+    if text is None or str(text).strip() == "":
+        return None
+    try:
+        return json.loads(str(text).strip())
+    except json.JSONDecodeError:
+        raise StudyError(f"max_entries: expected a number or a JSON object, got {text!r}") from None
+
+
 def _names(text):
     return [x.strip() for x in str(text or "").replace(";", ",").split(",") if x.strip()]
 
@@ -72,7 +86,7 @@ def optimize_selection(model, workdir, variables="", in_set="", window="", obser
                        end_eff=0.3, n_random=5, n_grid=0, split=True, top_n=5, seeds="", samples="", flat_samples="",
                        flat_window="", sidebands="", sideband_extrap=None, overrides="", base_selections="", base_set="",
                        first_id=9500, name_prefix="opt", check_top_n=0, check_out_set="", jobs=2, cl=0.90, data="asimov",
-                       mask_channels="", extra_args="", timeout=300):
+                       mask_channels="", extra_args="", timeout=300, preselection="legacy", flavour="auto", max_entries=""):
     """Optimize cuts on the per-event trees of the sample files of a config, ranked by a figure of merit.
 
     `model` is a config-builder JSON config: its samples (files, normalization from the Norm trees or explicit numbers) with
@@ -84,7 +98,14 @@ def optimize_selection(model, workdir, variables="", in_set="", window="", obser
     selections.json (a `mu2eevtana.selections/1` file, one set per candidate with ids from `first_id`, validated by
     Mu2eEvtAna's loader; `base_selections`/`base_set` prepend the cuts of an existing JSON set). With `check_top_n` > 0 the
     best candidates also go through `selection_test` (refill, model, limits): `limit_exp_0_c<rank>`. The checks refill
-    the files for all candidates in one pass (minimal output files) and run the models and limits `jobs` at a time."""
+    the files for all candidates in one pass (minimal output files) and run the models and limits `jobs` at a time.
+
+    `preselection`: fixed cuts applied to all samples before the optimization (default `legacy` = the cuts of
+    optimize_selection_fast.C; `none`; or a JSON list of cuts, where the string "legacy" inside the list expands to the
+    defaults); they are written into the selection sets, the C++ refill strings and candidates.json, and the efficiencies
+    are relative to them. `flavour` (mumem|mumep|auto) selects the legacy charge and mu- -> e- only cuts.
+    `max_entries`: weight-preserving thinning, a number (signal samples; legacy 100000) or a JSON object
+    {sample|signal|background|all: n}: the first n tree entries are read and the weights scaled by N_total / n."""
     from .. import optimize as op
 
     top_n = max(int(top_n), int(check_top_n), 1)
@@ -105,13 +126,14 @@ def optimize_selection(model, workdir, variables="", in_set="", window="", obser
             ov[k.strip()] = v
         ds = op.load_dataset(model, specs, set_id=in_set or None, window=win, observable=observable, overrides=ov,
                              samples=_names(samples) or None, flat_samples=_names(flat_samples), flat_window=flat_w,
-                             sidebands=sides, sideband_extrap=sideband_extrap)
+                             sidebands=sides, sideband_extrap=sideband_extrap, preselection=_presel(preselection),
+                             flavour=flavour or "auto", max_entries=_max_entries(max_entries))
         # the arrays must exist as branches: checked at load (a missing branch is an OptimizeError there)
         res = op.optimize(ds, fom=fom, sideband_extrap=sideband_extrap if sides else None, step=step, end_eff=end_eff,
                           n_random=n_random, n_grid=n_grid, split=split, top_n=top_n, seeds=seed_list)
         cands = res["candidates"]
         sel = op.selection_json(cands, first_id, name_prefix=name_prefix, base=base_selections or None,
-                                base_set=base_set or None)
+                                base_set=base_set or None, preselection=ds.info["preselection"])
     except op.OptimizeError as e:
         raise StudyError(str(e)) from None
     except json.JSONDecodeError as e:
@@ -159,7 +181,8 @@ def optimize_selection(model, workdir, variables="", in_set="", window="", obser
             meta["limit_exp_0"] = best["check"]["limit_exp_0"]
 
     out = dict(set=ds.info["set"], window=ds.info["window"], observable=observable, samples=ds.info["samples"],
-               signal_samples=[n for n, s in ds.signal.items() if s], baseline=res["baseline"], settings={
+               signal_samples=[n for n, s in ds.signal.items() if s], preselection=ds.info["preselection"],
+               thinning=ds.info["thinning"], baseline=res["baseline"], settings={
                    k: res[k] for k in ("fom", "step", "end_eff", "n_random", "split", "rank_by", "greedy_steps")},
                sideband_extrap=sideband_extrap if sides else None, selections_file=sel_path, candidates=cands)
     if "grid" in res:

@@ -168,8 +168,16 @@ def passes_events(var: CutVar, events: "Events") -> np.ndarray:
         ev, x = events.arrays[var.name]
         hit = np.zeros(events.size, dtype=bool)
         hit[ev[(x >= var.cut_lo) & (x <= var.cut_hi)]] = True
-        return ~hit
-    return passes_cut(var, events.vals[var.name])
+        ok = ~hit
+        if var.name in events.bypass:
+            ok |= events.bypass[var.name]
+        if var.name in events.dead:
+            ok &= ~events.dead[var.name]
+        return ok
+    ok = passes_cut(var, events.vals[var.name])
+    if var.name in events.bypass:
+        ok = ok | events.bypass[var.name]
+    return ok
 
 
 def _cuts_equal(a: list[CutVar], b: list[CutVar]) -> bool:
@@ -206,6 +214,11 @@ class Events:
     event_numbers: np.ndarray = field(default_factory=lambda: np.zeros(0))
     # multi-valued variables: name -> (event index of each value, value)
     arrays: dict[str, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)
+    # conditional window cuts: name -> bool per event. ``bypass``: the event passes the cut whatever its edges (legacy
+    # `or_cond`: the cut acts only where the condition is false); ``dead`` (multi-valued variables only; scalar
+    # variables use NaN): the event never passes it while the cut is applied (legacy `and_cond`)
+    bypass: dict[str, np.ndarray] = field(default_factory=dict)
+    dead: dict[str, np.ndarray] = field(default_factory=dict)
     # name -> (values, w_sig, w_bkg) in sort_indices order, built on demand
     _sorted: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = field(
         default_factory=dict, repr=False)
@@ -249,6 +262,8 @@ class Events:
                 w_bkg=self.w_bkg[m] * 2.0,
                 event_numbers=self.event_numbers[m],
                 arrays=arrays,
+                bypass={n: v[m] for n, v in self.bypass.items()},
+                dead={n: v[m] for n, v in self.dead.items()},
             )
 
         train, test = part(even), part(odd)
@@ -629,6 +644,8 @@ def _find_tighten_point(ivar: int, cuts: list[CutVar], events: Events,
     # the scan.
     pass_sorted = (pass_mask[events.sort_indices[var.name]]
                    & np.isfinite(sorted_arrays[0]))
+    byp_sorted = (events.bypass[var.name][events.sort_indices[var.name]]
+                  if var.name in events.bypass else None)
     best: TestPoint | None = None
 
     for side in (0, 1):  # 0 = lower edge, 1 = upper edge
@@ -650,8 +667,15 @@ def _find_tighten_point(ivar: int, cuts: list[CutVar], events: Events,
 
         v, ws, wb = sorted_arrays
         keep = pass_sorted
+        byp = byp_sorted
         if sign < 0:
             v, ws, wb, keep = v[::-1], ws[::-1], wb[::-1], keep[::-1]
+            byp = byp[::-1] if byp is not None else None
+        s_byp = b_byp = 0.0
+        if byp is not None:               # conditional cut: events that always pass are a constant
+            s_byp = _seqsum(ws[keep & byp])
+            b_byp = _seqsum(wb[keep & byp])
+            keep = keep & ~byp
         if is_veto:
             movable = keep & ((v < var.cut_lo) if side == 0
                               else (v > var.cut_hi))
@@ -664,10 +688,10 @@ def _find_tighten_point(ivar: int, cuts: list[CutVar], events: Events,
             else:
                 movable = keep
             fixed = None
-        s_fixed = b_fixed = 0.0
+        s_fixed, b_fixed = s_byp, b_byp
         if fixed is not None:
-            s_fixed = _seqsum(ws[fixed])
-            b_fixed = _seqsum(wb[fixed])
+            s_fixed += _seqsum(ws[fixed])
+            b_fixed += _seqsum(wb[fixed])
         if not movable.any():
             continue
         u = sign * v[movable]
@@ -709,6 +733,8 @@ def _find_loosen_point(ivar: int, cuts: list[CutVar], events: Events,
     sorted_arrays = events.sorted_arrays(var.name)
     pass_sorted = (pass_mask[events.sort_indices[var.name]]
                    & np.isfinite(sorted_arrays[0]))
+    byp_sorted = (events.bypass[var.name][events.sort_indices[var.name]]
+                  if var.name in events.bypass else None)
     target = n_sig_c * (1.0 + step)
     best: TestPoint | None = None
 
@@ -725,8 +751,15 @@ def _find_loosen_point(ivar: int, cuts: list[CutVar], events: Events,
 
         v, ws, wb = sorted_arrays
         keep = pass_sorted
+        byp = byp_sorted
         if sign < 0:
             v, ws, wb, keep = v[::-1], ws[::-1], wb[::-1], keep[::-1]
+            byp = byp[::-1] if byp is not None else None
+        s_byp = b_byp = 0.0
+        if byp is not None:               # conditional cut: events that always pass are a constant
+            s_byp = _seqsum(ws[keep & byp])
+            b_byp = _seqsum(wb[keep & byp])
+            keep = keep & ~byp
         if var.cut_type == BOTH:
             keep = keep & ((v < var.cut_hi) if side == 0 else (v > var.cut_lo))
         if not keep.any():
@@ -735,9 +768,9 @@ def _find_loosen_point(ivar: int, cuts: list[CutVar], events: Events,
         ws = ws[keep]
         wb = wb[keep]
         loose = u > y0
-        s_loose = _seqsum(ws[loose])
-        b_loose = _seqsum(wb[loose])
-        scan = _scan_edge_continuous(u, ws, wb, y0, y_cur, 0.0, 0.0)
+        s_loose = _seqsum(ws[loose]) + s_byp
+        b_loose = _seqsum(wb[loose]) + b_byp
+        scan = _scan_edge_continuous(u, ws, wb, y0, y_cur, s_byp, b_byp)
         # Insert the loosest point at the front
         scan = EdgeScan(np.r_[y0, scan.edge], np.r_[s_loose, scan.n_sig],
                         np.r_[b_loose, scan.n_bkg])
@@ -782,7 +815,15 @@ def window_tables(var: CutVar, events: Events, mask: np.ndarray
     ws = np.where(mask, events.w_sig, 0.0)
     wb = np.where(mask, events.w_bkg, 0.0)
     ev, x = events.arrays[var.name]
+    dead = events.dead.get(var.name)
+    if dead is not None:                  # `and` condition false: fails every window (never enters the tables)
+        ws_t, wb_t = np.where(dead, 0.0, ws), np.where(dead, 0, wb)
+    else:
+        ws_t, wb_t = ws, wb
     sel = mask[ev] & np.isfinite(x)
+    byp = events.bypass.get(var.name)
+    if byp is not None:                   # `or` condition true: never vetoed
+        sel &= ~byp[ev]
     ev, x = ev[sel], x[sel]
     f = np.searchsorted(edges, x, side="right") - 1
     c = np.searchsorted(edges, x, side="left")
@@ -805,7 +846,7 @@ def window_tables(var: CutVar, events: Events, mask: np.ndarray
         first = np.r_[True, ev[1:] != ev[:-1]]
         i0 = np.where(first, 0, np.r_[0, f[:-1]] + 1)
         i1p = f + 1
-        for D, w in ((dts_s, ws[ev]), (dts_b, wb[ev])):
+        for D, w in ((dts_s, ws_t[ev]), (dts_b, wb_t[ev])):
             np.add.at(D, (i0, c), w)
             np.add.at(D, (i1p, c), -w)
             np.add.at(D, (i0, np.full_like(c, m)), -w)
@@ -813,7 +854,8 @@ def window_tables(var: CutVar, events: Events, mask: np.ndarray
     fail_s = dts_s.cumsum(0).cumsum(1)[:m, :m]
     fail_b = dts_b.cumsum(0).cumsum(1)[:m, :m]
     s_all, b_all = float(ws.sum()), (complex(wb.sum()) if np.iscomplexobj(wb) else float(wb.sum()))
-    return s_all - fail_s, b_all - fail_b, s_all, b_all
+    s_tab, b_tab = float(ws_t.sum()), (complex(wb_t.sum()) if np.iscomplexobj(wb_t) else float(wb_t.sum()))
+    return s_tab - fail_s, b_tab - fail_b, s_all, b_all
 
 
 def _pareto(s: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -1088,6 +1130,8 @@ def _evaluate_yields_batch(trials: list[list[CutVar]], events: Events
                 passed = v < hi
             else:
                 passed = (v < lo) | (v > hi)
+            if name in events.bypass:
+                passed = passed | events.bypass[name][None, :]
             mask[rows] &= passed
         maskf = mask.astype(np.float64)
         n_sig[start:start + len(chunk)] = maskf @ events.w_sig

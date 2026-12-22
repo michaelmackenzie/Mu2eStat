@@ -155,7 +155,7 @@ def parse_variables(decls, branches=None):
     * `range`: [lo, hi] search range. `step`: grid step of an array veto window (required there).
     * `expr` (with `var`): expression of tree branches ( + - * / ) that equals the variable (e.g. `trk_nst_down + trk_nst_up`).
     * `condition`: {`var` or `branch`, `mode`: "or" (the cut only acts where the condition is false) | "and" (the
-      condition must hold), predicates min/max/gt/le/eq/ne}; one-sided cuts only.
+      condition must hold), predicates min/max/gt/le/eq/ne}; any cut type (windows, vetoes, veto windows included).
     `branches`, if given, is the list of tree branches (unknown names are an error)."""
     sc = selection_config()
     if isinstance(decls, str):
@@ -215,8 +215,6 @@ def parse_variables(decls, branches=None):
                 raise OptimizeError(f"{where}: a discrete variable needs integer range limits")
         cond = d.get("condition")
         if cond:
-            if kind in ("both", "veto", "veto_window") or multi or (kind == "discrete" and spec.side == "both"):
-                raise OptimizeError(f"{where}: conditions are supported for one-sided cuts (lower, upper, discrete lower/upper)")
             cvar, cbranch = _resolve_names(sc, cond, where + " condition")
             if branches is not None and cbranch not in branches:
                 raise OptimizeError(f"{where}: the condition's branch '{cbranch}' is not in the tree")
@@ -312,8 +310,9 @@ def default_set_and_window(cfg, set_id=None):
                         "): pass `set`")
 
 
-def _tree_arrays(path, set_id, columns, observable):
-    """(awkward record array of `columns` + weight + event [+ observable]) of Ana/Hist/trs_<set>/tree of one file."""
+def _tree_arrays(path, set_id, columns, observable, entry_stop=None):
+    """(awkward record array of `columns` + weight + event [+ observable], entries of the tree) of
+    Ana/Hist/trs_<set>/tree of one file; with `entry_stop` only the first entries are read."""
     import uproot
     try:
         f = uproot.open(path)
@@ -329,12 +328,299 @@ def _tree_arrays(path, set_id, columns, observable):
     if miss:
         raise OptimizeError(f"{path}: trs_{set_id}/tree has no branch(es) {miss} (files made before the branch existed need a "
                             f"new Mu2eEvtAna run); the tree has {len(have)} branches")
-    return tree.arrays(sorted(need), library="ak"), tree.num_entries
+    return tree.arrays(sorted(need), library="ak", entry_stop=entry_stop), tree.num_entries
+
+
+def _tree_entries(path, set_id):
+    """Number of entries of Ana/Hist/trs_<set>/tree of one file."""
+    import uproot
+    try:
+        with uproot.open(path) as f:
+            key = f"Ana/Hist/trs_{set_id}/tree"
+            if key not in f:
+                raise OptimizeError(f"{path}: no {key} (the set was not filled with trees: add 'trs' to its hists)")
+            return int(f[key].num_entries)
+    except OptimizeError:
+        raise
+    except Exception as e:                                           # noqa: BLE001
+        raise OptimizeError(f"cannot open {path}: {e}") from None
+
+
+def thinning_limits(max_entries, names, flags):
+    """{sample: max entries} from the `max_entries` option: an int (signal samples only, as the legacy macro), or a dict
+    {sample name | "signal" | "background" | "all": n}; a sample name wins over the group keys."""
+    if max_entries in (None, "", 0):
+        return {}
+    if isinstance(max_entries, (int, float)) and not isinstance(max_entries, bool):
+        max_entries = {"signal": max_entries}
+    if not isinstance(max_entries, dict):
+        raise OptimizeError("max_entries must be a number (signal samples) or {sample|signal|background|all: number}")
+    groups = ("signal", "background", "all")
+    unknown = sorted(set(max_entries) - set(names) - set(groups))
+    if unknown:
+        raise OptimizeError(f"max_entries names unknown sample(s) {unknown} (samples: {', '.join(names)}; or signal, background, all)")
+    out = {}
+    for n in names:
+        for key in (n, "signal" if flags[n] else "background", "all"):
+            if key in max_entries:
+                v = max_entries[key]
+                if not (isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 1 and float(v) == int(v)):
+                    raise OptimizeError(f"max_entries[{key!r}] must be a whole number >= 1 (got {v!r})")
+                out[n] = int(v)
+                break
+    return out
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# fixed preselection
+
+#: The cuts of `optimize_selection_fast.C` (ConvAna) that apply to all samples before the optimization, as
+#: (name, only for mu- -> e- ("mumem"), item). Item forms: a leaf {"branch"|"var", predicates...}, {"any": [...]},
+#: {"all": [...]}, {"not": item}; or {"tree": item, "json": item|None} when the tree form has no JSON counterpart
+#: through the alias table (json None: tree only).
+#: Legacy: trigger, opa == 0, ntsda == 0 and t0 > 500 (the last three for mu- -> e- only), charge and weight > 0, and the
+#: closest-CRV-cluster tag 0 < crv_raw_dt < 150 ns (the macro applies it only when the set carries no CRV veto of its own;
+#: for a set that does, the tag never fires on a surviving entry, so applying it is harmless).
+LEGACY_TRIGGER_PATHS = ("apr_TrkDe_75m70p_D0200", "cpr_TrkDe_75m70p_D0200")
+FLAVOURS = ("mumem", "mumep")
+
+
+def legacy_preselection(flavour):
+    """The default preselection (list of named items) for `flavour` ("mumem": mu- -> e-, "mumep": mu- -> e+)."""
+    if flavour not in FLAVOURS:
+        raise OptimizeError(f"flavour must be one of {', '.join(FLAVOURS)} (got {flavour!r})")
+    mem = flavour == "mumem"
+    items = [
+        {"name": "charge", "branch": "trk_charge", **({"max": 0.} if mem else {"gt": 0.})},
+        {"name": "weight", "tree": {"branch": "weight", "gt": 0.}, "json": None},
+        {"name": "trigger", "tree": {"any": [{"branch": f"trig_{p}", "gt": 0.5} for p in LEGACY_TRIGGER_PATHS]},
+         "json": {"var": "evt.trigger", "gt": 0.5}},
+    ]
+    if mem:
+        items += [{"name": "opa", "branch": "trk_opa", "eq": 0}, {"name": "ntsda", "branch": "trk_ntsda", "eq": 0},
+                  {"name": "t0", "branch": "trk_t0", "gt": 500.}]
+    items.append({"name": "crv_tag", "not": {"branch": "trk_crv_raw_dt", "gt": 0., "max": 150.}})
+    return items
+
+
+def detect_flavour(names, flags):
+    """"mumem" or "mumep" from the signal sample names (substring), or an error (never a silent guess)."""
+    found = {f for n in names if flags[n] for f in FLAVOURS if f in n.lower()}
+    if len(found) == 1:
+        return next(iter(found))
+    raise OptimizeError("the default (legacy) preselection depends on the signal flavour (charge sign, intersection and t0 "
+                        "cuts) and it cannot be read from the signal sample names " +
+                        str([n for n in names if flags[n]]) + ": pass flavour=mumem or mumep, or give the preselection "
+                        "explicitly (preselection=none for no fixed cuts)")
+
+
+@dataclass
+class PreCut:
+    """One fixed cut: `name`, `tree` (item over tree branches: evaluated and written as the C++ cut string) and `json`
+    (item over JSON variables for the selection file, or None when there is none)."""
+    name: str
+    tree: dict
+    json: object
+
+    def columns(self):
+        out = set()
+
+        def walk(it):
+            for k, v in it.items():
+                if k == "branch":
+                    out.add(v)
+                elif k in ("any", "all"):
+                    for x in v:
+                        walk(x)
+                elif k == "not":
+                    walk(v)
+        walk(self.tree)
+        return out
+
+
+def _json_vars(item):
+    out = []
+    for k in ("any", "all"):
+        for x in item.get(k, []):
+            out += _json_vars(x)
+    if "not" in item:
+        out += _json_vars(item["not"])
+    if "var" in item:
+        out.append(item["var"])
+    return out
+
+
+def _leaf_preds(item):
+    return {k: v for k, v in item.items() if k in PREDICATES}
+
+
+def _check_item(item, where, kind):
+    if not isinstance(item, dict):
+        raise OptimizeError(f"{where}: expected an object, got {item!r}")
+    keys = [k for k in item if k in ("any", "all", "not")]
+    if keys:
+        if len(item) != 1:
+            raise OptimizeError(f"{where}: '{keys[0]}' cannot be combined with other keys ({sorted(item)})")
+        sub = item[keys[0]]
+        for k, x in enumerate(sub if keys[0] != "not" else [sub]):
+            _check_item(x, f"{where}.{keys[0]}[{k}]", kind)
+        return
+    name = "branch" if kind == "tree" else "var"
+    extra = set(item) - set(PREDICATES) - {name}
+    if name not in item or not _leaf_preds(item) or extra:
+        raise OptimizeError(f"{where}: a {kind} cut is {{'{name}': ..., one or more of {PREDICATES}}} (got {dict(item)})")
+
+
+def _to_json_item(item, sc, where):
+    """JSON-variable form of a tree item through the alias table (unmapped branches are refused)."""
+    for k in ("any", "all"):
+        if k in item:
+            return {k: [_to_json_item(x, sc, where) for x in item[k]]}
+    if "not" in item:
+        return {"not": _to_json_item(item["not"], sc, where)}
+    var = sc.variable_for_branch(item["branch"])
+    if var is None:
+        raise OptimizeError(f"{where}: the tree branch '{item['branch']}' has no JSON selection variable (alias table), so "
+                            "the cut cannot be written to the selection file: give the cut as {\"name\": ..., \"tree\": "
+                            "{branch cut}, \"json\": {var cut} or null (tree only)}")
+    return {"var": var, **_leaf_preds(item)}
+
+
+def parse_preselection(spec, flavour=None, names=(), flags=None):
+    """List of PreCut from the `preselection` option.
+
+    * "legacy" (the default): the cuts of optimize_selection_fast.C for `flavour` (auto-detected from the signal sample
+      names if None; an error if that is ambiguous): charge, weight > 0, trigger, [opa == 0, ntsda == 0, t0 > 500 for
+      mu- -> e-], not the closest-CRV tag. "none" / [] / None: no fixed cuts.
+    * a list of items; the string "legacy" inside it expands to the legacy cuts (so `["legacy", {...}]` extends them).
+      An item is {"name"?, "branch"|"var", predicates min max gt le eq ne} (one leaf; `var` is converted through the alias
+      table), {"any": [...]}, {"all": [...]}, {"not": ...}, or {"name", "tree": item, "json": item | null} for a cut that
+      has no JSON counterpart through the alias table.
+    A JSON string of a list is parsed. `flavour` is needed only for "legacy" (resolved by the caller)."""
+    sc = selection_config()
+    if isinstance(spec, str):
+        t = spec.strip()
+        if t.lower() in ("", "none"):
+            return []
+        if t.lower() == "legacy":
+            spec = ["legacy"]
+        else:
+            try:
+                spec = json.loads(t)
+            except json.JSONDecodeError:
+                raise OptimizeError(f"preselection {spec!r} is not 'legacy', 'none' or a JSON list of cuts") from None
+    if spec is None:
+        return []
+    if isinstance(spec, dict):
+        spec = [spec]
+    if not isinstance(spec, (list, tuple)):
+        raise OptimizeError("preselection must be 'legacy', 'none' or a list of cuts")
+    items = []
+    for it in spec:
+        if isinstance(it, str):
+            if it.lower() != "legacy":
+                raise OptimizeError(f"preselection entry {it!r}: only 'legacy' may be given as a string")
+            fl = flavour
+            if fl in (None, "", "auto"):
+                fl = detect_flavour(list(names), flags or {})
+            items += legacy_preselection(fl)
+        else:
+            items.append(it)
+    out, seen = [], set()
+    for k, it in enumerate(items):
+        where = f"preselection[{k}]"
+        it = dict(it) if isinstance(it, dict) else it
+        if not isinstance(it, dict):
+            raise OptimizeError(f"{where}: expected an object, got {it!r}")
+        name = it.pop("name", None) or f"cut{k + 1}"
+        if name in seen:
+            raise OptimizeError(f"{where}: name '{name}' is used twice")
+        seen.add(name)
+        if "tree" in it:
+            if set(it) - {"tree", "json"}:
+                raise OptimizeError(f"{where}: with 'tree' only 'json' and 'name' may be given")
+            tree, js = it["tree"], it.get("json", "missing")
+            if js == "missing":
+                raise OptimizeError(f"{where}: give 'json' too: the JSON-variable form of the cut, or null for tree only")
+            _check_item(tree, where + ".tree", "tree")
+            if js is not None:
+                _check_item(js, where + ".json", "json")
+                for v in _json_vars(js):
+                    if sc.find_variable(v) is None:
+                        raise OptimizeError(f"{where}.json: unknown selection variable {v!r}")
+            out.append(PreCut(name, tree, js))
+            continue
+        if "var" in it and "branch" not in it:                       # JSON-variable form: the branch through the alias table
+            v = it["var"]
+            if sc.find_variable(v) is None:
+                raise OptimizeError(f"{where}: unknown selection variable '{v}'")
+            br = sc.branch_for_variable(v)
+            if br is None:
+                raise OptimizeError(f"{where}: the variable '{v}' has no tree branch (alias table), so the preselection cannot "
+                                    "be applied to the trees: give a {'tree': ..., 'json': ...} cut with the branches")
+            it = {"branch": br, **{k2: v2 for k2, v2 in it.items() if k2 != "var"}}
+        _check_item(it, where, "tree")
+        out.append(PreCut(name, it, _to_json_item(it, sc, where)))
+    return out
+
+
+def _eval_item(item, a):
+    n = len(a["weight"])
+    if "any" in item:
+        return np.logical_or.reduce([_eval_item(x, a) for x in item["any"]]) if item["any"] else np.zeros(n, bool)
+    if "all" in item:
+        return np.logical_and.reduce([_eval_item(x, a) for x in item["all"]]) if item["all"] else np.ones(n, bool)
+    if "not" in item:
+        return ~_eval_item(item["not"], a)
+    x = np.asarray(a[item["branch"]], dtype=np.float64)
+    return np.isfinite(x) & _predicate(x, _leaf_preds(item))        # non-finite values never pass
+
+
+def _item_cpp(item):
+    if "any" in item:
+        return "(" + " || ".join(_item_cpp(x) for x in item["any"]) + ")"
+    if "all" in item:
+        return "(" + " && ".join(_item_cpp(x) for x in item["all"]) + ")"
+    if "not" in item:
+        return "!" + _item_cpp(item["not"])
+    b = item["branch"]
+    parts = []
+    for k, sym in (("min", ">="), ("max", "<"), ("gt", ">"), ("le", "<="), ("eq", "=="), ("ne", "!=")):
+        if k in item:
+            parts.append(f"{b} {sym} {_num(item[k])}")
+    return "(" + " && ".join(parts) + ")"
+
+
+def preselection_cpp(pre):
+    """The C++ cut string of the preselection ('1' if empty)."""
+    return " && ".join(_item_cpp(p.tree) for p in pre) if pre else "1"
+
+
+def preselection_json_cuts(pre):
+    """[(name, JSON cut)] of the preselection cuts that have a JSON form."""
+    return [(p.name, p.json) for p in pre if p.json is not None]
+
+
+def preselection_report(pre, flavour, spec):
+    """Dict for the outputs: what was applied, as C++ and JSON, and the tree-only cuts."""
+    return dict(spec=spec if isinstance(spec, str) else "custom", flavour=flavour, cpp=preselection_cpp(pre),
+                cuts=[dict(name=p.name, cpp=_item_cpp(p.tree), json=p.json) for p in pre],
+                tree_only=[p.name for p in pre if p.json is None])
 
 
 def _eval_expr(expr, arrays):
     ns = {n: np.asarray(arrays[n], dtype=np.float64) for n in set(re.findall(r"(?<![\w.])[A-Za-z_]\w*", expr))}
     return eval(compile(expr, "<expr>", "eval"), {"__builtins__": {}}, ns)        # noqa: S307 (validated by _EXPR_OK)
+
+
+def _one_sided(sp):
+    """Cuts whose conditional bypass is a constant value (lower/upper/discrete lower or upper)."""
+    return (not sp.array) and sp.cut_type() in (core.LEFT, core.RIGHT)
+
+
+def _is_legacy(spec):
+    return (isinstance(spec, str) and spec.strip().lower() == "legacy") or (
+        isinstance(spec, (list, tuple)) and "legacy" in spec)
 
 
 def _predicate(x, preds):
@@ -356,13 +642,19 @@ def _predicate(x, preds):
 
 
 def load_dataset(config, specs, set_id=None, window=None, observable="trk_p", overrides=None, samples=None,
-                 flat_samples=(), flat_window=None, sidebands=None, sideband_extrap=None):
+                 flat_samples=(), flat_window=None, sidebands=None, sideband_extrap=None, preselection="legacy",
+                 flavour=None, max_entries=None):
     """Read the trees of the config's samples into a Dataset (see the module docstring).
 
     `window` [lo, hi]: the signal region on `observable` (default: the observable range of the config's channel).
     `flat_samples` / `flat_window`: samples approximated as flat in the observable, taken over the wider `flat_window`
     and scaled by the window width ratio. `sidebands` ([[lo, hi], ...], with `sideband_extrap`): the background events in
-    the sidebands carry sideband weights (for the background uncertainty of the figure of merit)."""
+    the sidebands carry sideband weights (for the background uncertainty of the figure of merit).
+
+    `preselection`: fixed cuts applied to all samples before anything else (see `parse_preselection`; default "legacy" =
+    the cuts of optimize_selection_fast.C for `flavour`, "none" to disable); efficiencies are relative to it.
+    `max_entries`: weight-preserving thinning (see `thinning_limits`): the first N entries of each limited sample's trees
+    (over its files in order, before the preselection) are read and their weights multiplied by N_total / N."""
     import awkward as ak
     parts, flags, cfg, hist_dir, details = _norm_parts(config, overrides, samples)
     set_id, cfg_window = default_set_and_window(cfg, set_id)
@@ -389,22 +681,50 @@ def load_dataset(config, specs, set_id=None, window=None, observable="trk_p", ov
     if all(flags[n] for n in parts):
         raise OptimizeError("no background sample among the samples used")
 
+    used_flavour = None
+    if _is_legacy(preselection):
+        used_flavour = flavour if flavour not in (None, "", "auto") else detect_flavour(list(parts), flags)
+    pre = parse_preselection(preselection, used_flavour, list(parts), flags)
+    limits = thinning_limits(max_entries, list(parts), flags)
     columns = set()
     for sp in specs:
         columns |= sp.columns()
+    for p in pre:
+        columns |= p.columns()
     wlo, whi = window
     chunks = {k: [] for k in ("w_sig", "w_bkg", "w_side", "event", "sample")}
     vals = {sp.label: [] for sp in specs if not sp.array}
     arrs = {sp.label: [] for sp in specs if sp.array}
-    info = dict(set=set_id, window=window, observable=observable, samples={}, warnings=[])
+    byp = {sp.label: [] for sp in specs if sp.condition and not _one_sided(sp) and sp.condition["mode"] == "or"}
+    dead = {sp.label: [] for sp in specs if sp.condition and sp.array and sp.condition["mode"] == "and"}
+    info = dict(set=set_id, window=window, observable=observable, samples={}, warnings=[],
+                preselection=preselection_report(pre, used_flavour, preselection), thinning={})
     names = list(parts)
     for isamp, name in enumerate(names):
         signal = flags[name]
+        remaining, scale = None, 1.
+        if name in limits:
+            n_total = sum(_tree_entries(path, set_id) for path, _ in parts[name])
+            if n_total > limits[name]:
+                remaining, scale = limits[name], n_total / limits[name]
+                info["thinning"][name] = dict(entries_total=n_total, entries_used=limits[name], weight_scale=scale,
+                                              method=f"first {limits[name]} tree entries over the files in order")
+            else:
+                info["thinning"][name] = dict(entries_total=n_total, entries_used=n_total, weight_scale=1.,
+                                              method="not thinned (fewer entries than max_entries)")
         for path, fw in parts[name]:
-            a, n_entries = _tree_arrays(path, set_id, columns, observable)
+            if remaining is not None and remaining <= 0:
+                continue
+            a, n_entries = _tree_arrays(path, set_id, columns, observable, entry_stop=remaining)
+            n_read = len(a["weight"])
+            if remaining is not None:
+                remaining -= n_read
             x = np.asarray(a[observable], dtype=np.float64)
-            w = np.asarray(a["weight"], dtype=np.float64) * fw
-            in_sr = (x >= wlo) & (x <= whi)
+            w = np.asarray(a["weight"], dtype=np.float64) * fw * scale
+            ok = np.ones(len(x), dtype=bool)
+            for p in pre:
+                ok &= _eval_item(p.tree, a)
+            in_sr = (x >= wlo) & (x <= whi) & ok
             w_sig = np.zeros(len(x))
             w_bkg = np.zeros(len(x))
             w_side = np.zeros(len(x))
@@ -413,7 +733,7 @@ def load_dataset(config, specs, set_id=None, window=None, observable="trk_p", ov
                 keep = in_sr
             else:
                 if name in flat_samples:
-                    in_flat = (x >= flat_window[0]) & (x <= flat_window[1])
+                    in_flat = (x >= flat_window[0]) & (x <= flat_window[1]) & ok
                     w_bkg = np.where(in_flat, w * (whi - wlo) / (flat_window[1] - flat_window[0]), 0.)
                     keep = in_flat
                 else:
@@ -424,24 +744,34 @@ def load_dataset(config, specs, set_id=None, window=None, observable="trk_p", ov
                     for lo, hi in sidebands:
                         in_side |= (x >= lo) & (x <= hi)
                     in_side &= ~in_sr
+                    in_side &= ok
                     w_side = np.where(in_side, w, 0.)
                     keep = keep | in_side
             ev = np.asarray(a["event"], dtype=np.int64)
             for sp in specs:
+                c = None
+                if sp.condition:
+                    cv = np.asarray(a[sp.cond_branch], dtype=np.float64)
+                    c = _predicate(cv, {k: val for k, val in sp.condition.items() if k != "mode"})
                 if sp.array:
                     col = a[sp.branch]
                     if col.ndim < 2 or "var" not in str(ak.type(col)):
                         raise OptimizeError(f"{path}: branch {sp.branch} is not an array branch")
                     arrs[sp.label].append(col[keep])
+                    if c is not None and sp.condition["mode"] == "or":
+                        byp[sp.label].append(c[keep])
+                    elif c is not None:
+                        dead[sp.label].append(~c[keep])
                     continue
                 v = _eval_expr(sp.branch, a) if sp.expr else np.asarray(a[sp.branch], dtype=np.float64)
                 v = np.asarray(v, dtype=np.float64).copy()
-                if sp.condition:
-                    cv = np.asarray(a[sp.cond_branch], dtype=np.float64)
-                    c = _predicate(cv, {k: val for k, val in sp.condition.items() if k != "mode"})
-                    if sp.condition["mode"] == "or":      # (cond || cut): events where cond holds always pass: a value
-                        # beyond the search range on the passing side of the one-sided cut
-                        v[c] = sp.lo - 1. if sp.cut_type() == core.RIGHT else sp.hi + 1.
+                if c is not None:
+                    if sp.condition["mode"] == "or":      # (cond || cut): events where cond holds always pass
+                        if _one_sided(sp):                # a value beyond the search range on the passing side
+                            v[c] = sp.lo - 1. if sp.cut_type() == core.RIGHT else sp.hi + 1.
+                        else:                             # a window: no value always passes; flagged (core `bypass`)
+                            v[c] = 0.5 * (sp.lo + sp.hi)
+                            byp[sp.label].append(c[keep])
                     else:                                  # (cond && cut): events where cond fails never pass
                         v[~c] = np.nan
                 vals[sp.label].append(v[keep])
@@ -450,8 +780,11 @@ def load_dataset(config, specs, set_id=None, window=None, observable="trk_p", ov
             chunks["w_side"].append(w_side[keep])
             chunks["event"].append(ev[keep])
             chunks["sample"].append(np.full(int(keep.sum()), isamp))
-            s = info["samples"].setdefault(name, dict(signal=signal, entries=0, kept=0, sum_weights=0., flat=name in flat_samples))
+            s = info["samples"].setdefault(name, dict(signal=signal, entries=0, read=0, preselected=0, kept=0, sum_weights=0.,
+                                                      flat=name in flat_samples))
             s["entries"] += int(n_entries)
+            s["read"] += int(n_read)
+            s["preselected"] += int(ok.sum())
             s["kept"] += int(keep.sum())
             s["sum_weights"] += float(w_sig.sum() + w_bkg.sum())
     cat = {k: np.concatenate(v) if v else np.zeros(0) for k, v in chunks.items()}
@@ -465,6 +798,10 @@ def load_dataset(config, specs, set_id=None, window=None, observable="trk_p", ov
             ev.arrays[sp.label] = (evi, np.asarray(ak.to_numpy(ak.flatten(col, axis=1)), dtype=np.float64))
         else:
             ev.vals[sp.label] = np.concatenate(vals[sp.label])
+        if sp.label in byp:
+            ev.bypass[sp.label] = np.concatenate(byp[sp.label]).astype(bool)
+        if sp.label in dead:
+            ev.dead[sp.label] = np.concatenate(dead[sp.label]).astype(bool)
     ev.prepare()
     if ev.size == 0 or float(ev.w_sig.sum()) <= 0.:
         raise OptimizeError(f"no signal weight in the window {window} of set {set_id}")
@@ -568,6 +905,14 @@ def cpp_selection(cuts_summary):
     return " && ".join(parts) if parts else "1"
 
 
+def _full_cpp(pre_cpp, cuts_summary):
+    """The refill cut string: fixed preselection && optimized cuts."""
+    opt = cpp_selection(cuts_summary)
+    if pre_cpp in ("", "1"):
+        return opt
+    return pre_cpp if opt == "1" else f"{pre_cpp} && {opt}"
+
+
 def _sample_yields(ds, mask):
     """{sample: {S|B, B_side}} of the events passing `mask` (the weights as loaded, not doubled by the split)."""
     out = {}
@@ -592,6 +937,7 @@ def optimize(dataset, fom="s_over_sqrt_b", sideband_extrap=None, step=0.01, end_
     else by the training FoM; each with cuts, FoMs, yields, per-sample yields, JSON/C++ forms of the cuts), `baseline`
     (no cuts), `grid` (the random grid points, if n_grid > 0) and settings. Raises OptimizeError."""
     specs, events = dataset.specs, dataset.events
+    pre_cpp = dataset.info.get("preselection", {}).get("cpp", "1")
     f = make_fom(fom, sideband_extrap)
     cuts = make_cuts(specs)
     if split:
@@ -639,7 +985,8 @@ def optimize(dataset, fom="s_over_sqrt_b", sideband_extrap=None, step=0.01, end_
             s_train=s_tr, b_train=_b(b_tr), s_test=s_te, b_test=_b(b_te), s=s_all, b=_b(b_all),
             eff=s_all / base_s if base_s else 0., yields=_sample_yields(dataset, mask),
             n_side=float(np.imag(b_all)) if np.iscomplexobj(events.w_bkg) else None,
-            json_cuts=[cut_leaf(c) for c in cuts_s], cpp=cpp_selection(cuts_s), mask_events=int(mask.sum())))
+            json_cuts=[cut_leaf(c) for c in cuts_s], cpp=_full_cpp(pre_cpp, cuts_s), cpp_optimized=cpp_selection(cuts_s),
+            mask_events=int(mask.sum())))
     ranked.sort(key=lambda c: c["fom_test" if split else "fom_train"], reverse=True)
     for i, c in enumerate(ranked, 1):
         c["rank"] = i
@@ -659,11 +1006,15 @@ _b = core._re
 # ----------------------------------------------------------------------------------------------------------------------
 # JSON selection output and evaluation
 
-def selection_json(candidates, first_id, name_prefix="opt", base=None, base_set=None, hists=("trk", "trs")):
+def selection_json(candidates, first_id, name_prefix="opt", base=None, base_set=None, hists=("trk", "trs"),
+                   preselection=None):
     """A `mu2eevtana.selections/1` dict with one set per candidate (ids first_id, first_id+1, ...), validated by
     Mu2eEvtAna's loader. `base` (a selection file path or dict) and `base_set` (its set id or name): the cuts of that set
     come first in every set (the trees hold the candidates that already passed the built-in selection of the set that was
-    optimized; a JSON set must repeat it). Without `base`, the sets hold only the optimized cuts."""
+    optimized; a JSON set must repeat it). Without `base`, the sets hold only the optimized cuts.
+    `preselection` (the dataset's preselection report, or [(name, JSON cut)]) is written after the base cuts and before the
+    optimized ones in every set: the fixed cuts the optimizer applied to the trees (one that duplicates a base cut is harmless;
+    cuts without a JSON form are tree only and not written)."""
     sc = selection_config()
     cuts, set_cuts = {}, []
     if base is not None:
@@ -680,9 +1031,16 @@ def selection_json(candidates, first_id, name_prefix="opt", base=None, base_set=
             raise OptimizeError(f"set {base_set!r} is not in the base selections")
         cuts.update(data.get("cuts", {}))
         set_cuts = list(chosen[0]["cuts"])
+    pre_names = []
+    for pname, leaf in _pre_pairs(preselection):
+        nm = f"{name_prefix}_pre_{re.sub(r'[^A-Za-z0-9]+', '_', pname)}"
+        if nm in cuts:
+            raise OptimizeError(f"cut name {nm} clashes with a cut of the base selections: change name_prefix")
+        cuts[nm] = leaf
+        pre_names.append(nm)
     sets = []
     for k, c in enumerate(candidates):
-        names = list(set_cuts)
+        names = list(set_cuts) + pre_names
         for i, leaf in enumerate(c["json_cuts"]):
             nm = f"{name_prefix}{k + 1}_{i + 1}_{re.sub(r'[^A-Za-z0-9]+', '_', c['cuts'][i]['name'])}"
             if nm in cuts:
@@ -696,6 +1054,20 @@ def selection_json(candidates, first_id, name_prefix="opt", base=None, base_set=
     except sc.SelectionConfigError as e:
         raise OptimizeError(f"the selection file written by the optimizer is not valid: {e}") from None
     return doc
+
+
+def _pre_pairs(preselection):
+    """[(name, JSON cut)] from a list of pairs, a list of report cuts ({name, json}) or a report dict."""
+    if not preselection:
+        return []
+    if isinstance(preselection, dict):
+        preselection = preselection.get("cuts", [])
+    out = []
+    for p in preselection:
+        name, leaf = (p["name"], p["json"]) if isinstance(p, dict) else p
+        if leaf is not None:
+            out.append((name, leaf))
+    return out
 
 
 def selection_mask(doc, set_id, arrays):

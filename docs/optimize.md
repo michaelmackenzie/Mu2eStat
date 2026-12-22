@@ -14,19 +14,21 @@ outputs are generic (the config of the model, JSON selections).
    explicit numbers of the config, `scale`, `signal_scale` override ...). A missing count or weight is an error: nothing is
    estimated. `input`-fed samples are refused (give `files`). Signal yields are at the config's reference signal
    normalization, so S/sqrt(B) is a ranking, Asimov Z / Punzi / expected UL depend on the absolute scale.
-2. **Signal region.** Only entries with the observable (`observable`, default `trk_p`) inside `window` count (default: the
+2. **Fixed preselection and thinning** (before anything is counted; see below): the fixed cuts apply to all samples, the
+   efficiencies are relative to them; `max_entries` thins a sample with its weights preserved.
+3. **Signal region.** Only entries with the observable (`observable`, default `trk_p`) inside `window` count (default: the
    observable range of the config's channel for the set). A background taken as flat in the observable (`flat_samples`, e.g.
    cosmic rays) is read over the wider `flat_window` and scaled by the width ratio (`window` / `flat_window`): its efficiency
    is measured on more events. With `sidebands` ([[lo, hi], ...]) the background events in the sidebands carry sideband
    weights, and the figure of merit uses the background uncertainty of a sideband estimate: B_eff = B (1 + rel^2 B) with
    rel = `sideband_extrap` / sqrt(max(N_sideband, 1)); `sideband_extrap` has no default (it comes from the background model).
-3. **Search** (the vendored core, `mu2estat/_optcore.py`): a greedy path (each step tightens the variable with the best
+4. **Search** (the vendored core, `mu2estat/_optcore.py`): a greedy path (each step tightens the variable with the best
    figure-of-merit gain per signal lost, at most `step` of the signal per step, until the signal efficiency is below
    `end_eff`), `n_random` randomized greedy starts (a random one of the top 3 moves per step), user `seeds`, each refined by
    a local search (tighten, loosen, loosen-then-tighten); optionally `n_grid` random cut sets for the efficiency-rejection
    scan. With `split` (default) the even-numbered events train and the odd ones test, each half weighted by 2: candidates are
    ranked by the **test** figure of merit; all three (train, test, all events) are reported.
-4. **Output** in the work directory: `candidates.json`, `selections.json`, `result.json`.
+5. **Output** in the work directory: `candidates.json`, `selections.json`, `result.json`.
 
 ## Variables
 
@@ -50,8 +52,12 @@ A declaration is a JSON object; the task takes a list of them (`variables`, as J
   `veto_window` (see below).
 * `range` is the search range, and the limits of the range are cuts too: entries outside it never pass a `lower`/`upper`/
   `both` cut that is applied, so give a range wider than the data when no value should be lost (e.g. [-1.5, 1.5] for a score).
-* `condition` (one-sided cuts): `mode` `or` = the cut only acts where the condition is false, `(cond || cut)`; `and` =
-  `(cond && cut)`. Predicates `min max gt le eq ne` on a variable or branch. (The legacy `or_cond`/`and_cond`.)
+* `condition` (any cut type: one-sided, `both`, `veto`, `veto_window`, `discrete`): `mode` `or` = the cut only acts where
+  the condition is false, `(cond || cut)`; `and` = `(cond && cut)`. Predicates `min max gt le eq ne` on a variable or
+  branch. (The legacy `or_cond`/`and_cond`; the legacy `trk_ep` and `trk_dt` windows are `both` with an `or` condition on
+  `trk.cluster_e <= 0`.) Events that always pass (`or`, condition true) are a constant of the scans of a window; events that
+  never pass (`and`, condition false) are dropped from them. The JSON form is `{"any": [cond, cut]}` / `{"all": [cond, cut]}`,
+  the C++ form `((cond) || (cut))`.
 * A cut on a variable declared twice needs distinct `name`s.
 
 ### Arrays and veto windows
@@ -67,11 +73,51 @@ The scalar nearest-partner branches (`trk_upstream_dt` ...) should **not** be us
 can be nearer than one inside it. Histogram files made before the arrays existed lack the branches: a variable that needs a
 missing branch is an error naming it; scalar variables still work on those files.
 
+## Fixed preselection
+
+`preselection` (default **`legacy`**) are cuts applied to every sample before the optimization (they are not optimized): the
+efficiencies, baseline and figures of merit are relative to them, exactly as the preselection of `optimize_selection_fast.C`.
+They are written into every JSON set (after the `base_selections` cuts, before the optimized ones; named `<name_prefix>_pre_<name>`),
+into the C++ refill strings of the candidates (`cpp` = preselection && optimized cuts; `cpp_optimized` = the optimized cuts
+only) and into `candidates.json` (`preselection`: C++ and JSON form of every cut, the cuts that are tree only, the flavour; and
+per sample `entries`, `read`, `preselected`, `kept`).
+
+* `legacy` = the macro's fixed cuts, in tree-branch form (JSON form in brackets):
+  `charge` `trk_charge < 0` for `mumem` (`> 0` for `mumep`; `trk.charge`), `weight` `weight > 0` (tree only: the JSON sets have no
+  weight cut), `trigger` `trig_apr_TrkDe_75m70p_D0200 || trig_cpr_TrkDe_75m70p_D0200` (`evt.trigger`: the JSON form is the
+  analyzer's APR-or-CPR decision, which equals the two paths only if the analyzer is configured with them), and for `mumem` only
+  `opa` `trk_opa == 0` (`trk.opa_inter`), `ntsda` `trk_ntsda == 0` (`trk.tsda_inter`), `t0` `trk_t0 > 500` (`trk.t0`), and the closest-CRV
+  tag veto `!(0 < trk_crv_raw_dt < 150)` (`trk.crv_raw_dt`; the macro applies it only to sets without a CRV veto of their own, for
+  a set that has one it never removes anything).
+* `flavour` (`auto`, `mumem`, `mumep`) chooses the charge sign and the mumem-only cuts. `auto` reads it from the **signal sample
+  names** (a name containing `mumem` or `mumep`); when that is ambiguous the run stops with an error (give `flavour`, or
+  `preselection=none`): the charge sign is never guessed.
+* `none` (or `[]`): no fixed cuts. A **list** replaces the defaults; the string `"legacy"` inside it expands to them, so
+  `["legacy", {"name": "mine", "var": "trk.d0", "gt": -100}]` extends them. To drop one cut, write the list out.
+* A cut is `{"name"?, "var"|"branch", min|max|gt|le|eq|ne ...}` (one leaf; `var` and `branch` are converted through the alias
+  table, an unmapped one is refused), `{"any": [...]}`, `{"all": [...]}`, `{"not": ...}`, or `{"name", "tree": <branch item>, "json":
+  <variable item> | null}` for a cut with no alias (`json: null` = tree only, not written to the selection file).
+* The trees hold the candidates that already passed the built-in selection of the optimized set, so with `base_selections`/`base_set`
+  the sets are: base set cuts, then the preselection, then the optimized cuts. Use the base set for the analysis selection, the
+  preselection for the fixed extra cuts of the optimization. A preselection cut that the base set already has is redundant,
+  not wrong. Preselection branches missing from a tree (e.g. an older file without the trigger branches) are an error naming them.
+
+## Sub-sampling
+
+`max_entries` thins the samples with the weights preserved: a number (signal samples only; the legacy macro used 100000), or an
+object `{"signal": n, "background": m, "all": k, "<sample>": j}` (a sample name wins over the groups). The **first n entries** of the
+sample's `trs` tree (over its files in the order of the config, before the preselection, like the macro's `CopyTree(..., max_events)`)
+are read and their weights multiplied by N_total / n, which makes it deterministic and cheap (only those entries are read).
+Samples with at most n entries are untouched. `candidates.json` `thinning` lists, per thinned sample, `entries_total`, `entries_used`,
+`weight_scale` and the method. The first entries are an unbiased sample only if the tree is not ordered; the even/odd train/test
+split still uses the event numbers. Default: no thinning. The full-signal search time is linear in the events (1.8M signal events:
+about 15 minutes; 100000: tens of seconds).
+
 ## Outputs
 
 * `candidates.json`: `set`, `window`, `samples` (entries, kept, sum of weights), `baseline` (no cuts), `settings`, and the
   ranked `candidates`: `cuts` (variable, type, edges), `fom_train`, `fom_test`, `fom_full`, `s`, `b` (all events),
-  `s_train`... , `eff` (signal efficiency), `yields` per sample, `cpp` (the cut as a C++ expression for `selection_test`),
+  `s_train`... , `eff` (signal efficiency), `yields` per sample, `cpp` (the full refill cut for `selection_test`: preselection && optimized cuts; `cpp_optimized` without the preselection),
   `json_cuts`, `set_id`, and with `check_top_n` the `check` results. `grid` with `n_grid`.
 * `selections.json`: a `mu2eevtana.selections/1` file, one set per candidate (ids `first_id`, `first_id + 1`, ...; names
   `<name_prefix>1` ...) with `"trk"` and `"trs"` in `hists`, validated by Mu2eEvtAna's loader before it is written. A tree
@@ -88,7 +134,8 @@ missing branch is an error naming it; scalar variables still work on those files
 ```bash
 python -m mu2estat run optimize_selection --model cfg.json --out work \
     --param variables=vars.json --param window=102.5,105 --param top_n=5 --param first_id=9500 \
-    --param base_selections=my_selections.json --param base_set=75 --param check_top_n=1
+    --param base_selections=my_selections.json --param base_set=75 --param check_top_n=1 \
+    --param flavour=mumem --param max_entries=100000     # legacy-like: its preselection (default) and 100k signal
 ```
 
 The same parameters go through the MCP `run_task` tool and the Mu2eBO kit. Metrics: `fom_train`, `fom_test`, `fom_full`, `s`,
@@ -125,7 +172,7 @@ macro's functions (exactly up to B = 1000).
 
 * Only the signal-region count enters the figure of merit: no shape, no systematic uncertainties (use `check_top_n`).
 * Variations (`sys_<set>`) and other trees (`trs` of control regions) are not used; the cuts are on the nominal tree.
-* A variable is optimized as one cut (one window or one edge pair); conditions are for one-sided cuts only.
+* A variable is optimized as one cut (one window or one edge pair); a `condition` applies to that cut as a whole.
 * The search is local and randomized (fixed seeds): different `n_random`, `step`, ranges give different optima; compare
   candidates on the test half and with the limit checks. Statistically poor backgrounds (a few weighted entries in the window)
   produce cuts that tune to fluctuations: use `flat_samples` or a wider window.

@@ -267,6 +267,9 @@ TASKS = {t.name: t for t in (
               _p("check_out_set", "set number the checks write into the refilled copies (default: the first unused number from 5000)", "text", ""),
               _p("jobs", "checks: models and limits built in parallel (one process and one Combine thread each)", "int", 2, minimum=1, maximum=8),
               CL, _p("data", "asimov, blind or observed (as limits), for the checks", "text", "asimov", choices=("asimov", "blind", "observed")),
+              _p("preselection", "fixed cuts applied to all samples before optimizing: 'legacy' (default: the cuts of optimize_selection_fast.C: charge, weight > 0, trigger, and for mumem opa == 0, ntsda == 0, t0 > 500, not the CRV tag), 'none', or a JSON list of cuts (the string \"legacy\" inside the list expands to the defaults); docs/optimize.md", "text", "legacy"),
+              _p("flavour", "signal flavour of the legacy preselection (charge sign; mumem-only cuts): mumem, mumep, or auto (from the signal sample names; an error if unclear)", "text", "auto", choices=("auto", "mumem", "mumep")),
+              _p("max_entries", "weight-preserving thinning: a number (signal samples only; legacy macro: 100000) or a JSON object {sample|signal|background|all: n}; the first n tree entries of the sample are read and its weights scaled by N_total/n (default: no thinning)", "text", ""),
               MASK, EXTRA, TIMEOUT),
              ("fom_train", "fom_test", "fom_full", "s", "b", "eff", "fom_baseline", "n_candidates")),   # with check_top_n also: limit_exp_0_c<rank>, best_limit_exp_0, limit_exp_0
     TaskSpec("nuisance_comparison", "Expected limit with all nuisances profiled versus nuisances frozen (statistics only).",
