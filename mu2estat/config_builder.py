@@ -41,6 +41,12 @@ GLOBAL_OVERRIDES = ("config", "hist_dir", "signal_scale", "livetime_scale", "mc_
 SHAPE_OVERRIDES = ("shape", "function", "order", "fit_range_lo", "fit_range_hi", "fit_range", "shape_hists", "shape_combine",
                    "params", "binned", "rate_from", "rate_scale", "tail")
 COMBINES = ("sum", "unit", "weights")
+DATA_SOURCES = ("asimov", "sample", "file", "model", "toy")
+# function families of mu2ecombine.Envelope (mu2ecombine.ALL_FAMILIES; a test keeps the two in step: no ROOT import here)
+ENVELOPE_FAMILIES = ("chebychev", "bernstein", "exponential", "power", "laurent", "inv_poly", "exp_poly", "endpoint",
+                     "gaussian", "gauss_poly", "gauss_expo", "gauss_power")
+DEFAULT_TOY_SEED = 123456
+ENVELOPE_NAME = "env"
 PRIORS = ("off", "constrained", "free")
 V2_TOP_KEYS = ("workspace", "groups", "card_comments", "figure_label", "scale_params")
 MODES = ("shape", "shape_only", "rate")      # variation modes of mu2ecombine.shapes.MODES (repeated: no ROOT import here)
@@ -181,7 +187,7 @@ def validate_config(cfg):
         for i, s in enumerate(cfg["samples"]):
             path = f"samples[{s['name'] if isinstance(s, dict) and isinstance(s.get('name'), str) else i}]"
             if not c.keys(s, path, required=("name", "normalization"),
-                          optional=("files", "input", "signal", "enabled", "scale", "title", "files_mode"), v2=("color",)):
+                          optional=("files", "input", "signal", "enabled", "scale", "title", "files_mode"), v2=("color", "data")):
                 continue
             if ("files" in s) == ("input" in s):
                 c.error(path, "give exactly one of 'files' (file names) and 'input' (a pattern for the step's input files)")
@@ -195,9 +201,11 @@ def validate_config(cfg):
                 c.strings(s["files"], f"{path}.files")
             else:
                 c.string(s["input"], f"{path}.input")
-            for k in ("signal", "enabled"):
+            for k in ("signal", "enabled", "data"):
                 if k in s:
                     c.boolean(s[k], f"{path}.{k}")
+            if s.get("data") and s.get("signal"):
+                c.error(path, "a data sample ('data': true) cannot be a signal")
             if "scale" in s:
                 c.number(s["scale"], f"{path}.scale", nonneg=True)
             if "title" in s:
@@ -255,7 +263,7 @@ def validate_config(cfg):
         for i, ch in enumerate(cfg["channels"]):
             path = f"channels[{ch['name'] if isinstance(ch, dict) and isinstance(ch.get('name'), str) else i}]"
             if not c.keys(ch, path, required=("name", "observable", "hist", "processes"),
-                          optional=("title", "fixed_window"), v2=("blind",)):
+                          optional=("title", "fixed_window"), v2=("blind", "data", "envelope")):
                 continue
             if not c.string(ch["name"], f"{path}.name", name=True):
                 continue
@@ -271,6 +279,10 @@ def validate_config(cfg):
                                                                     for x in b) and b[0] < b[1]):
                     c.error(f"{path}.blind", "expected [lo, hi] with lo < hi (the window excluded from envelope fits "
                             "and marked on figures)")
+            if "data" in ch:
+                _check_data(c, ch["data"], f"{path}.data", samples)
+            if "envelope" in ch:
+                _check_envelope(c, ch["envelope"], f"{path}.envelope")
             if "title" in ch:
                 c.string(ch["title"], f"{path}.title")
             o = ch["observable"]
@@ -287,6 +299,10 @@ def validate_config(cfg):
                 c.error(f"{path}.processes", "expected a non-empty list")
                 continue
             seen = set()
+            if isinstance(ch.get("envelope"), dict) and ch["envelope"].get("name", ENVELOPE_NAME) in {
+                    p.get("name", p.get("sample")) for p in procs if isinstance(p, dict)}:
+                c.error(f"{path}.envelope", f"the envelope process name {ch['envelope'].get('name', ENVELOPE_NAME)!r} is also a "
+                        "process of the channel (set envelope.name)")
             for j, p in enumerate(procs):
                 pp = f"{path}.processes[{j}]"
                 if not c.keys(p, pp, required=("sample",), optional=("name", "hist", "variations"), v2=("shape", "rate", "rate_fallback", "tail")):
@@ -363,6 +379,8 @@ def validate_config(cfg):
     pnames = {ch["name"]: {p.get("name", p.get("sample")) for p in ch["processes"] if isinstance(p, dict)}
               for ch in channels.values() if isinstance(ch.get("processes"), list)}
     all_procs = set().union(*pnames.values()) if pnames else set()
+    all_procs |= {ch["envelope"].get("name", ENVELOPE_NAME) for ch in channels.values()
+                  if isinstance(ch.get("envelope"), dict) and isinstance(ch["envelope"].get("name", ENVELOPE_NAME), str)}
 
     def check_selection(v, path, allowed, kind):
         if v == "*" or (isinstance(v, list) and v == ["*"]):
@@ -509,7 +527,7 @@ def validate_config(cfg):
             c.error("groups", "expected an object {group name: nuisance name or pattern (or a list of them)}")
     # a signal sample should feed at least one channel; an enabled sample feeding none is probably a mistake
     for name, s in samples.items():
-        if isinstance(s, dict) and s.get("enabled", True) and not any(name in {p.get("sample") for p in ch["processes"]
+        if isinstance(s, dict) and s.get("enabled", True) and not s.get("data", False) and not any(name in {p.get("sample") for p in ch["processes"]
                                                                               if isinstance(p, dict)}
                                                                       for ch in channels.values()
                                                                       if isinstance(ch.get("processes"), list)):
@@ -670,6 +688,66 @@ def _check_tail(c, t, path):
         c.number(t["rel_error"], f"{path}.rel_error", positive=True)
 
 
+def _check_data(c, d, path, samples):
+    if not c.keys(d, path, required=("source",), optional=("sample", "file", "hist", "model", "seed")):
+        return
+    src = d["source"]
+    if src not in DATA_SOURCES:
+        c.error(f"{path}.source", f"unknown data source {src!r}, use {', '.join(DATA_SOURCES)}")
+        return
+    need = {"asimov": (), "toy": ("seed",), "sample": ("sample",), "file": ("file",), "model": ("model",)}[src]
+    allowed = need + {"sample": ("hist",), "file": ("hist",)}.get(src, ())
+    for k in d:
+        if k != "source" and k not in allowed:
+            c.error(f"{path}.{k}", f"not used by the data source {src!r} (it takes {', '.join(allowed) or 'no keys'})")
+    for k in need:
+        if k not in d:
+            c.error(f"{path}.{k}", f"required by the data source {src!r}")
+    if "seed" in d and c.number(d["seed"], f"{path}.seed", nonneg=True) and d["seed"] != int(d["seed"]):
+        c.error(f"{path}.seed", "expected an integer")
+    for k in ("file", "model", "hist"):
+        if k in d:
+            c.string(d[k], f"{path}.{k}")
+    if "sample" in d and c.string(d["sample"], f"{path}.sample") and d["sample"] not in samples:
+        c.error(f"{path}.sample", f"unknown sample {d['sample']!r} (defined: {', '.join(samples) or 'none'})")
+
+
+def _check_envelope(c, e, path):
+    """The explicit settings of mu2ecombine.Envelope: families, absorbs, chisq_p_min and ftest_p_max are required."""
+    if not c.keys(e, path, required=("families", "absorbs", "chisq_p_min", "ftest_p_max"),
+                  optional=("name", "title", "enforce_ftest", "force_orders", "keep_all", "penalty", "starts")):
+        return
+    fams = e["families"]
+    if not (isinstance(fams, dict) and fams):
+        c.error(f"{path}.families", "expected a non-empty object {family: [min_order, max_order]}")
+    else:
+        for fam, orders in fams.items():
+            if fam not in ENVELOPE_FAMILIES:
+                c.error(f"{path}.families.{fam}", f"unknown family (available: {', '.join(ENVELOPE_FAMILIES)})")
+            elif not (isinstance(orders, list) and len(orders) == 2 and all(isinstance(x, int) and not isinstance(x, bool)
+                                                                           and x >= 0 for x in orders) and orders[0] <= orders[1]):
+                c.error(f"{path}.families.{fam}", "expected [min_order, max_order] (integers, 0 <= min <= max)")
+    c.strings(e["absorbs"], f"{path}.absorbs", allow_star=True)
+    for k in ("chisq_p_min", "ftest_p_max"):
+        if c.number(e[k], f"{path}.{k}", nonneg=True) and e[k] > 1:
+            c.error(f"{path}.{k}", "a p-value threshold: expected 0 <= value <= 1")
+    for k in ("name", "title"):
+        if k in e:
+            c.string(e[k], f"{path}.{k}", name=(k == "name"))
+    for k in ("enforce_ftest", "keep_all"):
+        if k in e:
+            c.boolean(e[k], f"{path}.{k}")
+    if "penalty" in e:
+        c.number(e["penalty"], f"{path}.penalty", nonneg=True)
+    if "starts" in e and c.number(e["starts"], f"{path}.starts", positive=True) and e["starts"] != int(e["starts"]):
+        c.error(f"{path}.starts", "expected an integer")
+    if "force_orders" in e:
+        fo = e["force_orders"]
+        if not (isinstance(fo, dict) and all(isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
+                                             for k, v in fo.items())):
+            c.error(f"{path}.force_orders", "expected an object {family: order}")
+
+
 def _check_rate_fallback(c, r, path):
     if c.keys(r, path, required=("hists", "divide_by")):
         if not (isinstance(r["hists"], list) and r["hists"] and all(isinstance(x, str) and x for x in r["hists"])):
@@ -693,6 +771,8 @@ def _nuisance_names(cfg, channels):
         for p in ch.get("processes", []):
             if isinstance(p, dict) and isinstance(ch.get("name"), str):
                 names.append(f"mcstat_{ch['name']}_{p.get('name', p.get('sample'))}")
+        if isinstance(ch.get("envelope"), dict) and isinstance(ch.get("name"), str):
+            names.append(f"mcstat_{ch['name']}_{ch['envelope'].get('name', ENVELOPE_NAME)}")
     return list(dict.fromkeys(names))
 
 
@@ -821,7 +901,7 @@ def parse_overrides(cfg, overrides):
     out.update(lnN={}, window={"lo": {}, "hi": {}, "bin_width": {}}, signal_scale=1., livetime_scale=1.,
                hist_dir=None, mc_stats=None, plots=None, inputs=[], inputs_param=inputs_param_name(cfg, overrides),
                allow_unused_inputs=None, npot_scale=1., poi_lo=None, poi_hi=None, workspace=None, binned=None,
-               shape={h: {} for h in SHAPE_OVERRIDES}, prior={})
+               shape={h: {} for h in SHAPE_OVERRIDES}, prior={}, envelope={}, data={}, data_model=None)
     for key, value in (overrides or {}).items():
         if value is None or key == "config":
             continue
@@ -875,6 +955,17 @@ def parse_overrides(cfg, overrides):
             out["prior"][tail] = str(value)
         elif not tail and key == "binned":
             out["binned"] = _boolean(value, key)
+        elif head in ("envelope", "data", "data_model") and (not tail or head != "data_model"):
+            if cfg["schema"] != SCHEMA:
+                raise ConfigError(f"override {key}: requires schema {SCHEMA!r}")
+            if tail and tail not in channels:
+                raise ConfigError(f"override {key}: unknown channel {tail!r} (defined: {', '.join(sorted(channels))})")
+            if head == "envelope":
+                out["envelope"][tail or None] = _boolean(value, key)
+            elif head == "data":
+                out["data"][tail or None] = _parse_data_override(value, key, {s_ for s_ in samples})
+            else:
+                out["data_model"] = str(value)
         elif head in WINDOW_OVERRIDES:
             if tail and tail not in channels:
                 raise ConfigError(f"override {key}: unknown channel {tail!r} (defined: {', '.join(sorted(channels))})")
@@ -912,6 +1003,10 @@ def parse_overrides(cfg, overrides):
                 res = resolve_shape(p.get("shape"), out, c["name"], pn, window)
                 for sub, msg in shape_problems(res):
                     raise ConfigError(f"overrides of channel {c['name']!r} process {pn!r}: {sub}: {msg}")
+    for ch, on in out["envelope"].items():
+        if on and not any("envelope" in c for c in cfg["channels"] if ch in (None, c["name"])):
+            raise ConfigError(f"override envelope{'.' + ch if ch else ''}=1: " + (f"channel {ch!r} has" if ch else "no channel has")
+                              + " no 'envelope' block")
     for (ch, pn), on in out["shape"]["tail"].items():
         if on and ch is None and not any("tail" in p for c in cfg["channels"] for p in c["processes"]
                                          if p.get("name", p["sample"]) == pn):
@@ -921,6 +1016,43 @@ def parse_overrides(cfg, overrides):
     if lo >= hi and (out["poi_lo"] is not None or out["poi_hi"] is not None):
         raise ConfigError(f"override poi_lo/poi_hi: the POI range [{lo:g}, {hi:g}] is empty")
     return out
+
+
+def _data_text(d):
+    """The override text of a data block (inverse of _parse_data_override)."""
+    src = d.get("source", "asimov")
+    if src == "toy":
+        return f"toy:{d['seed']}"
+    if src in ("sample", "file", "model"):
+        return f"{src}:{d[src]}" + (f":{d['hist']}" if d.get("hist") else "")
+    return "asimov"
+
+
+def _parse_data_override(value, key, samples):
+    """The data source an override string names: asimov | toy[:seed] | sample:<name>[:<hist>] | file:<path>[:<hist>]
+    (`model:<dir>` is also accepted; data_model=<dir> is the usual form)."""
+    text = str(value).strip()
+    kind, _, rest = text.partition(":")
+    if kind == "asimov" and not rest:
+        return {"source": "asimov"}
+    if kind == "toy":
+        try:
+            seed = int(rest) if rest else DEFAULT_TOY_SEED
+        except ValueError:
+            raise ConfigError(f"override {key}={value!r}: the toy seed must be an integer (toy or toy:<seed>)") from None
+        if seed < 0:
+            raise ConfigError(f"override {key}={value!r}: the toy seed must be >= 0")
+        return {"source": "toy", "seed": seed}
+    if kind == "sample":
+        name, _, hist = rest.partition(":")
+        if name not in samples:
+            raise ConfigError(f"override {key}={value!r}: unknown sample {name!r} (defined: {', '.join(sorted(samples))})")
+        return dict({"source": "sample", "sample": name}, **({"hist": hist} if hist else {}))
+    if kind in ("file", "model") and rest:
+        path, _, hist = rest.partition(":") if kind == "file" else (rest, "", "")
+        return dict({"source": kind, kind: path}, **({"hist": hist} if hist else {}))
+    raise ConfigError(f"override {key}={value!r}: use asimov, toy[:<seed>], sample:<name>[:<hist>] or file:<path>[:<hist>] "
+                      "(the histogram path may contain {channel})")
 
 
 def _shape_override(head, value, key):
@@ -1169,7 +1301,8 @@ def describe_config(config):
         o = ch["observable"]
         channels.append(dict(name=ch["name"], hist=ch["hist"], observable=o["name"], window=[o["lo"], o["hi"]],
                              bin_width=o["bin_width"], fixed_window=bool(ch.get("fixed_window", False)),
-                             blind=ch.get("blind"),
+                             blind=ch.get("blind"), data=ch.get("data", {"source": "asimov"}),
+                             envelope=ch.get("envelope"),
                              processes=[p.get("name", p["sample"]) for p in ch["processes"]]))
         for key, val, what in (("window_lo", o["lo"], "lower edge of the observable window"),
                                ("window_hi", o["hi"], "upper edge of the observable window"),
@@ -1244,6 +1377,26 @@ def describe_config(config):
                                    "a fitted shape is used binned (no MC bin fluctuations) or unbinned (PDF in the workspace)",
                                    touches))
     if v2:
+        enved = [c_["name"] for c_ in cfg["channels"] if "envelope" in c_]
+        for cn in enved:
+            knobs.append(_knob(f"envelope.{cn}", "bool", True, "the background envelope (discrete profiling over function "
+                               "families, fit to the sidebands of the data) absorbs the channel's backgrounds; 0 builds the "
+                               "channel from the process shapes alone", f"channel {cn}"))
+        if enved:
+            knobs.append(_knob("envelope", "bool", True, "envelope=0/1 for every channel with an envelope block that has no "
+                               "envelope.<ch> of its own", "channels " + ", ".join(enved)))
+        dnames = [c_["name"] for c_ in cfg["channels"]]
+        for cn in dnames:
+            d_ = next(c_ for c_ in cfg["channels"] if c_["name"] == cn).get("data", {"source": "asimov"})
+            knobs.append(_knob(f"data.{cn}", "str", _data_text(d_), "data of the channel: asimov (the expected backgrounds), "
+                               "toy[:<seed>] (them Poisson-fluctuated), sample:<name>[:<hist>] (a config sample's "
+                               "histogram, e.g. the data), file:<path>[:<hist>] (a ROOT file; {channel} is replaced)",
+                               f"channel {cn}"))
+        knobs.append(_knob("data", "str", None, "data of every channel that has no data.<ch>: asimov, toy[:<seed>], "
+                           "sample:<name>[:<hist>] or file:<path>[:<hist>] (the channel's own data block when unset)",
+                           "all channels"))
+        knobs.append(_knob("data_model", "str", None, "directory of a model written by this tool or build_model.py: the data_obs "
+                           "of each channel is taken from it (wins over data); the channels must exist there", "all channels"))
         knobs.append(_knob("binned", "bool", None, "binned=0/1 for every fitted shape without its own binned.<ch>.<p>",
                            "all fits"))
     vnames = sorted({v["name"] for c in cfg["channels"] for p in c["processes"] for v in p.get("variations", [])}
@@ -1381,14 +1534,97 @@ def _window_yield(h, lo, hi):
     return float(h.Integral(h.FindBin(lo + eps), h.FindBin(hi - eps)))
 
 
+def resolve_data(channel, ov):
+    """The data source of a channel (a dict with `source`) after the overrides: data_model=<dir> (every channel) wins, then
+    data.<channel>, data, then the channel's own `data` block; Asimov data if none."""
+    if ov["data_model"] is not None:
+        return {"source": "model", "model": ov["data_model"]}
+    d = ov["data"]
+    if channel["name"] in d:
+        return d[channel["name"]]
+    if None in d:
+        return d[None]
+    return channel.get("data", {"source": "asimov"})
+
+
+def resolve_envelope(channel, ov):
+    """The `envelope` block of a channel after the overrides envelope.<channel>=0/1 and envelope=0/1 (0 removes it); None if
+    the channel has none (or it is switched off)."""
+    e = channel.get("envelope")
+    d = ov["envelope"]
+    on = d.get(channel["name"], d.get(None, _MISSING))
+    return None if on is False else e
+
+
+def _toy_data(cfg, ov, overrides):
+    """{channel: TH1} of the background-only pseudo-data of the channels whose data source is `toy`: the expected backgrounds
+    of a model without envelopes, Poisson-fluctuated bin by bin (one random generator per seed, channels in order)."""
+    import numpy as np
+    import mu2ecombine as mc
+
+    toys = [(c["name"], resolve_data(c, ov)["seed"]) for c in cfg["channels"] if resolve_data(c, ov)["source"] == "toy"]
+    if not toys:
+        return {}
+    model, _ = _make_model(cfg, ov, overrides, envelope=False, read_data=False)
+    rngs, out = {}, {}
+    for name, r in model.build().items():
+        seed = dict(toys).get(name)
+        if seed is None:
+            continue
+        rng = rngs.setdefault(seed, np.random.default_rng(seed))
+        bkg = sum(r.expected[p] for p in r.expected if not r.channel.processes[p].signal)
+        out[name] = mc.hist.make(r.channel.edges, rng.poisson(bkg).astype(float), None, "data_obs")
+        print(f"  {name}: toy data (seed {seed}), {out[name].Integral():.0f} events for {bkg.sum():.1f} expected")
+    return out
+
+
+def _file_hist(mc, path, hist):
+    """A detached TH1D of `hist` (a path inside a plain ROOT file, or a Mu2eEvtAna histogram path under its Hist directory)."""
+    h = mc.inputs.open_root_file(path).Get(hist)
+    if h and mc.hist.is_th1(h):
+        return mc.hist.copy(h, name="data_obs")
+    try:
+        return mc.hist.copy(mc.Mu2eEvtAnaFile(path).hist(hist), name="data_obs")
+    except mc.InputError as e:
+        raise ConfigError(f"data file {path}: no histogram '{hist}' ({e})") from None
+
+
+def _model_data(mc, model_dir, channel):
+    """The data (data_obs) of a channel of a model written by mu2ecombine, as a TH1D: the histogram of a binned channel, or the
+    data set of the workspace."""
+    import numpy as np
+    try:
+        with open(os.path.join(model_dir, "model.json")) as f:
+            info = json.load(f)["channels"]
+    except (OSError, ValueError, KeyError):
+        raise ConfigError(f"data model {model_dir}: no readable model.json") from None
+    if channel not in info:
+        raise ConfigError(f"data model {model_dir}: channel {channel!r} is not in the model (channels: {', '.join(info)})")
+    f = mc.inputs.open_root_file(os.path.join(model_dir, "shapes", f"{channel}.root"))
+    if info[channel]["mode"] == "binned":
+        h = f.Get("data_obs")
+        if not h:
+            raise ConfigError(f"data model {model_dir}: no data_obs in shapes/{channel}.root")
+        return mc.hist.copy(h, name="data_obs")
+    data = f.Get("w").data(f"{channel}_data_obs")
+    values = np.array([(data.get(i), data.weight())[1] for i in range(data.numEntries())])
+    return mc.hist.make(np.array(info[channel]["observable"]["edges"]), values, values, "data_obs")
+
+
 def make_model(config, **overrides):
     """Build the mu2ecombine Model from a config (path or dict) and flat overrides. Returns (model, info) where info
     holds the expected yields per channel and process in the channel window, the sample weights and the applied
     overrides. Reads the histogram and Norm trees of the files; raises ConfigError for any problem."""
-    import mu2ecombine as mc
-
     cfg = load_config(config)
     ov = parse_overrides(cfg, overrides)
+    return _make_model(cfg, ov, overrides, toys=_toy_data(cfg, ov, overrides))
+
+
+def _make_model(cfg, ov, overrides, envelope=True, read_data=True, toys=None):
+    """make_model for a loaded config and parsed overrides. envelope=False leaves out the envelope processes and
+    read_data=False the data of every channel (the pass that draws the toy data)."""
+    import mu2ecombine as mc
+
     hist_dir = ov["hist_dir"] if ov["hist_dir"] is not None else cfg.get("hist_dir", "")
     hist_dir = os.path.expandvars(os.path.expanduser(hist_dir)) if hist_dir else ""
 
@@ -1445,6 +1681,7 @@ def make_model(config, **overrides):
 
     signals = {s["name"] for s in cfg["samples"] if s.get("signal", False)}
     overview, windows, tf_lnN = [], {}, []
+    enames = set()                  # the envelope processes of the model
     if not (signals & {n for n, e in enabled.items() if e}):
         raise ConfigError("no enabled signal sample: mark at least one enabled sample with \"signal\": true")
     for chc in cfg["channels"]:
@@ -1461,10 +1698,29 @@ def make_model(config, **overrides):
             obs = mc.observable(o["name"], win["lo"], win["hi"], bin_width=win["bin_width"], title=o.get("title"))
         except mc.ModelError as e:
             raise ConfigError(f"channel '{chc['name']}': {e}") from None
-        ch = model.channel(chc["name"], obs, blind=chc.get("blind"), title=chc.get("title"))
+        dspec = resolve_data(chc, ov)
+        data, ddetail = None, dict(dspec)
+        if read_data and dspec["source"] != "asimov":
+            hpath = dspec.get("hist", chc["hist"]).replace("{channel}", chc["name"])
+            if dspec["source"] == "toy":
+                data = toys[chc["name"]]
+            elif dspec["source"] == "sample":
+                if not enabled.get(dspec["sample"], False):
+                    raise ConfigError(f"channel '{chc['name']}': the data sample '{dspec['sample']}' is not enabled")
+                data = summed(dspec["sample"], lambda f: f.hist(hpath), hpath)
+            elif dspec["source"] == "file":
+                data = _file_hist(mc, _resolve(os.path.expandvars(dspec["file"].replace("{channel}", chc["name"])), hist_dir), hpath)
+            else:
+                data = _model_data(mc, os.path.expandvars(dspec["model"]), chc["name"])
+        ch = model.channel(chc["name"], obs, data=data, blind=chc.get("blind"), title=chc.get("title"))
+        if data is not None:
+            try:
+                ddetail["integral"] = float(mc.hist.rebin_to(data, ch.edges).Integral())       # events in the window
+            except mc.HistError as e:
+                raise ConfigError(f"channel '{chc['name']}' data: {e}") from None
         windows[chc["name"]] = (win["lo"], win["hi"], o.get("title") or o["name"])
         yields = info["channels"][chc["name"]] = {"window": [win["lo"], win["hi"]], "bin_width": win["bin_width"],
-                                                  "yields": {}}
+                                                  "yields": {}, "data": ddetail}
         for p in chc["processes"]:
             sname = p["sample"]
             if not enabled[sname]:
@@ -1522,8 +1778,19 @@ def make_model(config, **overrides):
             overview.append(dict(channel=chc["name"], process=pname, signal=sname in signals, title=_title(cfg, sname) or pname,
                                  hist=rate_h.Clone(f"_ov_{chc['name']}_{pname}"), color=ch.processes[pname].color))
             yields["yields"][pname] = rate_value if rate_value is not None else _window_yield(rate_h, win["lo"], win["hi"])
+        env = resolve_envelope(chc, ov) if envelope else None
+        if env is not None:
+            ename = env.get("name", ENVELOPE_NAME)
+            opts = {k: v for k, v in env.items() if k not in ("name", "title")}
+            opts["families"] = {fam: tuple(orders) for fam, orders in env["families"].items()}
+            try:
+                ch.add(ename, mc.Envelope(**opts), title=env.get("title", "Background envelope"))
+            except (mc.ModelError, ValueError) as e:
+                raise ConfigError(f"channel '{chc['name']}' envelope: {e}") from None
+            enames.add(ename)
+            info["channels"][chc["name"]]["envelope"] = dict(env, name=ename)
 
-    present = {pname for ch in info["channels"].values() for pname in ch["yields"]}
+    present = {pname for ch in info["channels"].values() for pname in ch["yields"]} | enames
     for r in cfg.get("rate_params", []):
         if not any(_matches(pn, r["processes"]) for pn in present):
             continue            # every process it names is disabled
@@ -2014,6 +2281,14 @@ def _record_fits(outdir, info):
     except (OSError, ValueError, KeyError):
         return
     for ch, d in info["channels"].items():
+        if "envelope" in d:
+            w = written.get(ch, {})
+            e = w.get("processes", {}).get(d["envelope"]["name"], {}).get("envelope")
+            if e:
+                d["envelope"]["written"] = dict(
+                    absorbed=w.get("absorbed"), rate=e["rate"], best=e["best"], data=w.get("data"),
+                    accepted=[{k: f[k] for k in ("family", "order", "chi2", "ndof", "p_chi2", "p_ftest")} for f in e["functions"]],
+                    tested=len(e["tested"]))
         for p, treat in d.get("treatment", {}).items():
             w = written.get(ch, {}).get("processes", {}).get(p)
             if w:
