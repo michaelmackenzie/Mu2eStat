@@ -89,10 +89,13 @@ the types of the builder's defaults. `--model` accepts a model directory (with `
 | Task | What | Main metrics (`metadata`) |
 |---|---|---|
 | `limits` | Asimov / blind / observed upper limits, CL configurable (default 0.90); `mask_channels` leaves channels out of the fit | `limit_obs`, `limit_exp_m2`, `limit_exp_m1`, `limit_exp_0`, `limit_exp_p1`, `limit_exp_p2` |
-| `significance` | Expected discovery significance for a signal strength (Asimov), or observed (`data=observed`) | `significance_exp`, `pvalue_exp` (Asimov); `significance_obs`, `pvalue_obs` (observed) |
+| `significance` | Expected discovery significance for a signal strength (Asimov), or observed (`data=observed`); `method=hybridnew`: p-value from toys | `significance_exp`, `pvalue_exp` (Asimov); `significance_obs`, `pvalue_obs` (observed) |
 | `livetime_scan` | Expected limit vs. exposure scale, through the frozen `yieldScale` rate parameter | `scales`, `limits_exp_0`, `limit_exp_*` at scale 1 |
 | `fit_range_scan` | Expected limit vs. fit range, by narrowing the written model | `best_low`, `best_high`, `limit_exp_0_best`, `points` |
-| `bias_test` | Toys from one model fit with the same or another; pulls | `pull_mean`, `pull_width`, `r_bias`, `n_good` |
+| `bias_test` | Toys from one model fit with the same or another; pulls; mumep_ana's `plot_combine_fits.C` figure ([docs/stat_methods.md](docs/stat_methods.md)) | `pull_mean`, `pull_width`, `pull_fit_mean`, `pull_fit_width`, `r_median`, `r_bias`, `n_good` |
+| `bias_scan` | `bias_test` at several injected signal strengths (`jobs` in parallel): pull mean/width and r bias vs injected r | `max_abs_pull_mean`, `max_pull_width_dev`, `max_abs_r_bias`, `points` |
+| `cut_and_count` | Counting-model limits (all uncertainties, statistics only), Asimov significance, optional toy limit and shape-model comparison; from a `cc/` model or from `yields` | `limit_exp_0`, `limit_exp_0_stat_only`, `significance_exp`, `systematic_degradation`, `limit_hybrid` |
+| `hybrid_limits` | Toy-based CLs limit (Combine HybridNew): adaptive search or a merged grid with expected bands; `jobs` cores | `limit_obs`, `limit_obs_err`, `limit_exp_*` (grid), `asymptotic_limit_exp_0` |
 | `envelope_scan` | r scans per envelope function and profiled index (discrete profiling) | `n_functions`, `envelope_max_deviation` |
 | `fit_diagnostics` | Signal+background FitDiagnostics fit (Asimov at `signal_strength` or observed); pre-/post-fit stacks and nuisance pull figures | `r_fit`, `r_err_lo`, `r_err_hi`, `fit_status`, `n_nuisances` |
 | `compare_models` | Compare two written models (this and `other`): cards, rates, fits, shapes bin by bin, workspace parameters | `identical`, `n_rate_diffs`, `max_shape_rel_diff`, `max_param_rel_diff` |
@@ -100,6 +103,8 @@ the types of the builder's defaults. `--model` accepts a model directory (with `
 | `selection_test` | Extra cut on a Mu2eEvtAna selection set, re-filled from the per-event trees (`model` is a config JSON, [docs/selection_test.md](docs/selection_test.md)): re-fills the sample files (`keep`: minimal output files by default, `all` for full copies; `keep_sets` for extra directories), builds the model of the new set, runs `limits` | `limit_exp_0` (and the other `limits` metrics), `eff_<sample>_<set>`, `yield_<channel>_<process>` |
 | `optimize_selection` | Cut optimization on the per-event trees of the config's samples (`model` is a config JSON, [docs/optimize.md](docs/optimize.md)): greedy / multi-start / refined search of S/sqrt(B) (or Asimov Z, Punzi, 1/expected UL) with an even/odd train/test split, array veto windows; writes `candidates.json` and a `mu2eevtana.selections/1` file; `check_top_n` runs `selection_test` on the best candidates in one refill pass, `jobs` limits at a time | `fom_train`, `fom_test`, `fom_full`, `s`, `b`, `eff`, `n_candidates` (`limit_exp_0`, `limit_exp_0_c<rank>` with `check_top_n`) |
 | `nuisance_comparison` | Limit with all nuisances profiled vs. frozen | `limit_exp_0_full`, `limit_exp_0_frozen`, `systematic_degradation` |
+
+Models with several POIs: `limits`, `significance`, `hybrid_limits`, `cut_and_count` and the bias tasks take `poi` and `other_pois` (and `limits` `all_pois`); see [docs/stat_methods.md](docs/stat_methods.md).
 
 The exposure scan needs the model to declare `model.rate_param("yieldScale", processes="*")`. Each scan point sets and freezes
 it (floating, it is degenerate with the signal strength); the same freezing applies in every task.

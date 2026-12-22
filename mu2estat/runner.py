@@ -10,6 +10,7 @@ import math
 import os
 import shlex
 import subprocess
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 
@@ -133,6 +134,10 @@ def run_combine(workspace, method, args=(), name="mu2estat", workdir=".", timeou
 QUANTILES = {-1.0: "obs", 0.025: "exp_m2", 0.16: "exp_m1", 0.5: "exp_0", 0.84: "exp_p1", 0.975: "exp_p2"}
 
 
+# uproot's type parsing (pyparsing) is not thread-safe, and the studies read results from parallel worker threads
+_UPROOT_LOCK = threading.RLock()
+
+
 def _uproot():
     import uproot
     return uproot
@@ -140,7 +145,7 @@ def _uproot():
 
 def read_limit_tree(path):
     """The rows of the 'limit' tree as a dict of numpy arrays."""
-    with _uproot().open(path) as f:
+    with _UPROOT_LOCK, _uproot().open(path) as f:
         return {k: v for k, v in f["limit"].arrays(library="np").items()}
 
 
@@ -153,6 +158,15 @@ def parse_asymptotic_limits(path):
         key = QUANTILES.get(round(float(q), 3))
         if key:
             out[key] = float(lim)
+    return out
+
+
+def parse_hybridnew(path):
+    """{limit, limit_err} of a HybridNew file (first row of the limit tree; for --significance the limit is the Z), and
+    `quantile` (-1: observed data, else the expected quantile of --expectedFromGrid)."""
+    t = read_limit_tree(path)
+    out = {"limit": float(t["limit"][0]), "limit_err": float(t["limitErr"][0]) if "limitErr" in t else float("nan")}
+    out["quantile"] = float(t["quantileExpected"][0]) if "quantileExpected" in t else -1.
     return out
 
 
@@ -177,7 +191,7 @@ def parse_multidimfit(path, index=None):
 
 def count_toys(path):
     """Number of toys in a GenerateOnly --saveToys file."""
-    with _uproot().open(path) as f:
+    with _UPROOT_LOCK, _uproot().open(path) as f:
         if "toys" not in f:
             return 0
         return len({k.split(";")[0] for k in f["toys"].keys() if k.startswith("toy_")})
@@ -185,7 +199,7 @@ def count_toys(path):
 
 def parse_fit_diagnostics_trees(path, tree="tree_fit_sb"):
     """The per-fit tree of a toy FitDiagnostics file (tree_fit_sb or tree_fit_b) as numpy arrays."""
-    with _uproot().open(path) as f:
+    with _UPROOT_LOCK, _uproot().open(path) as f:
         if tree not in f:
             return {}
         return {k: v for k, v in f[tree].arrays(library="np").items() if v.ndim == 1}

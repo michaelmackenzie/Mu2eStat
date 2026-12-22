@@ -71,10 +71,17 @@ class ModelInfo:
     discrete: list = field(default_factory=list)
     rate_params: list = field(default_factory=list)
     channels: dict = field(default_factory=dict)
+    selected_poi: str = ""          # the POI the study reports (default: the first); see resolve_model(poi=)
+    other_pois_mode: str = "fix"    # other POIs: 'fix' (set to 0 and frozen, as in the model's commands.sh) or 'float' (start at 0, profiled)
 
     @property
     def poi(self):
-        return next(iter(self.pois), "r")
+        return self.selected_poi or next(iter(self.pois), "r")
+
+    @property
+    def other_pois(self):
+        """The POIs of the model other than the selected one (empty for a single-POI model)."""
+        return [p for p in self.pois if p != self.poi]
 
     @property
     def poi_range(self):
@@ -85,8 +92,14 @@ class ModelInfo:
         return SCALE_PARAMETER in self.rate_params
 
 
-def resolve_model(model):
-    """ModelInfo of a model directory (with combined.txt), a datacard, or a workspace .root file."""
+def resolve_model(model, poi="", other_pois="fix"):
+    """ModelInfo of a model directory (with combined.txt), a datacard, or a workspace .root file.
+
+    poi: the signal-strength parameter the study reports (default: the model's first POI; it must be one of the POIs of
+    a model directory's model.json). other_pois: what happens to the model's other POIs: 'fix' (set to 0 and frozen:
+    each POI alone, as the model's commands.sh) or 'float' (start at 0 and profiled in the fit)."""
+    if other_pois not in ("fix", "float"):
+        raise StudyError(f"other_pois must be fix or float, not {other_pois!r}")
     path = os.path.abspath(str(model))
     if os.path.isdir(path):
         card = os.path.join(path, "combined.txt")
@@ -104,6 +117,11 @@ def resolve_model(model):
         info.pois = {k: tuple(v) for k, v in summary.get("pois", {}).items()}
         info.t2w_options = list(summary.get("t2w_options", []))
         info.channels = summary.get("channels", {})
+    if poi:
+        if info.pois and poi not in info.pois:
+            raise StudyError(f"unknown POI {poi!r}; the model has {list(info.pois)}")
+        info.selected_poi = poi
+    info.other_pois_mode = other_pois
     if not info.is_workspace:
         with open(card) as f:
             text = f.read()
@@ -182,9 +200,33 @@ def freeze_args(info, freeze=(), fix_scale=True):
     """['--freezeParameters', 'a,b'] merging the requested names with the exposure scale parameter, if the model has one
     (it is degenerate with the POI when floating, so it is always held at the value set with --setParameters)."""
     names = [n for n in (split_list(freeze)) if n]
+    if info.other_pois_mode == "fix":
+        names += [p for p in info.other_pois if p not in names]
     if fix_scale and info.has_scale and SCALE_PARAMETER not in names:
         names.append(SCALE_PARAMETER)
     return ["--freezeParameters", ",".join(names)] if names else []
+
+
+def poi_sets(info, expect=None):
+    """`--setParameters` entries of the POIs: the other POIs at 0 (fixed or floating start value, see ModelInfo), and the
+    selected POI at `expect` when it is not Combine's default `r` (`--expectSignal` only sets `r`; see expect_args)."""
+    sets = [f"{p}=0" for p in info.other_pois]
+    if expect is not None and info.poi != "r":
+        sets.append(f"{info.poi}={float(expect)!r}")
+    return sets
+
+
+def expect_args(info, expect):
+    """['--expectSignal', value] for the default POI `r`; nothing for another POI (poi_sets sets it instead)."""
+    return ["--expectSignal", repr(float(expect))] if info.poi == "r" else []
+
+
+def set_args(*groups):
+    """['--setParameters', 'a=1,b=2'] from strings/lists of `name=value` entries (empty: no option)."""
+    items = []
+    for g in groups:
+        items += [t for t in (g.split(",") if isinstance(g, str) else g) if t]
+    return ["--setParameters", ",".join(items)] if items else []
 
 
 def split_list(value):

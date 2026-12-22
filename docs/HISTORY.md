@@ -1,5 +1,10 @@
 # History
 
+- **2026-12-22**: mumep_ana generic pieces ported (status item 9): tasks `cut_and_count`, `hybrid_limits` (and `significance --param
+  method=hybridnew`), `bias_scan`, the `plot_combine_fits.C` statistics and figure in `bias_test`, and POI selection
+  (`poi`, `other_pois`, `all_pois`) in the limit, significance and bias studies. Models with several POIs: the other POIs were
+  floating at 1 before and are now set to 0 and frozen by default. docs/stat_methods.md.
+
 - **2026-12-22**: version 0.3.0. Shared installations as a base Combine environment plus versioned code releases:
   `env/make_release.sh` (pip --target release with docs, examples, the two Mu2eEvtAna headers, ENV and MANIFEST; smoke test;
   read-only), `env/setup_release.sh` (installed as `<releases>/setup_mu2estat.sh`; `source ... [vX.Y.Z|list]`),
