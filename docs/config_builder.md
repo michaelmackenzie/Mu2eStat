@@ -36,8 +36,8 @@ it is an error (`requires schema 'mu2estat.config_builder/2'`). The one change t
 | `card_comments` | **/2** list of one-line strings written as `# ...` lines in the card header (see "Card header") |
 | `groups` | **/2** `{group name: pattern or list of patterns}` over nuisance names (lnN, shape_shift, variation and param names, and `mcstat_<channel>_<process>`); a pattern that matches nothing is an error. Written as `<group> group = ...` for the members that are in the card |
 | `scale_params` | **/2** `{"processes": "*" (patterns, default `*`), "init": 1, "range": [0, 100], "frozen": true}`: one rate parameter `scale_<process>` per process of the model (sorted by name, only that process), for assumption scans (`--setParameters scale_dio=0.5`). A `rate_params` entry of the same name is an error |
-| `samples[]` | `name`, `files` (list, summed) or `input` (pattern on the step's input files, see below), `signal` (default false), `enabled` (default true), `scale` (default 1), `title`, `color` (**/2**: a ROOT colour index or `"#rrggbb"`, for the figures), `files_mode`, `normalization` |
-| `channels[]` | `name`, `hist` (path inside `Ana/Hist`, e.g. `trk_40/obs`), `observable` `{name, lo, hi, bin_width, title}`, `processes`, `fixed_window`, `title`, `blind` (**/2**: `[lo, hi]`, the window excluded from envelope fits and marked on figures; it does **not** blind Combine: use the `limits` task's `data=blind` for that) |
+| `samples[]` | `name`, `files` (list, summed) or `input` (pattern on the step's input files, see below), `signal` (default false), `enabled` (default true), `scale` (default 1), `title`, `color` (**/2**: a ROOT colour index or `"#rrggbb"`, for the figures), `files_mode`, `normalization`; `data` (**/2**: `true` marks a data ensemble, not a process; see "Envelope and data") |
+| `channels[]` | `name`, `hist` (path inside `Ana/Hist`, e.g. `trk_40/obs`), `observable` `{name, lo, hi, bin_width, title}`, `processes`, `fixed_window`, `title`, `blind` (**/2**: `[lo, hi]`, the window excluded from envelope fits and marked on figures; it does **not** blind Combine: use the `limits` task's `data=blind` for that); `data` and `envelope` (**/2**, see "Envelope and data") |
 | `channels[].processes[]` | `sample`, `name` (default: the sample name), `hist` (overrides the channel's), `variations` |
 | `rate_params[]` | `name`, `processes`, `channels` (default `*`), `init`, `range`, `frozen` (**/2**: also write `nuisance edit freeze <name>` as the last card lines): a free factor shared by the matching processes of several channels (a control-region constraint). The builder also adds `yieldScale` (all processes and channels, init 1, range 0-100) unless a rate_param of that name is declared (yours is kept): it is frozen in the card and by every task at 1, and `livetime_scan` scans it. Recorded in `config_builder.json` as `auto_rate_params` |
 | `uncertainties.lnN[]` | `name`, `kappa` or `up`+`down`, `processes`, `channels`, `group` (**/2**: the nuisance group the lnN belongs to) |
@@ -159,6 +159,49 @@ function, order, fit range, `sparse` fraction and whether the fallback was taken
 and, after the build, the fit status and chi2/ndf read back from `model.json`); the fits are drawn in `<channel>_<process>_fit`
 when figures are on.
 
+## Envelope and data (schema /2)
+
+**`envelope`** (channel) adds a data-driven background, `mu2ecombine.Envelope`: function families are fit to the data outside the
+channel's `blind` window and packed into a `RooMultiPdf` that Combine profiles over (discrete profiling). The process is called
+`env` (`name` changes it, `title` is "Background envelope"). All settings are written out; `families`, `absorbs`, `chisq_p_min` and
+`ftest_p_max` are required:
+
+```json
+"envelope": {"families": {"chebychev": [1, 4], "exponential": [1, 3], "power": [1, 3], "exp_poly": [1, 4],
+                          "endpoint": [0, 2], "gauss_poly": [0, 3], "gaussian": [1, 1]},
+             "absorbs": "*", "chisq_p_min": 0.001, "ftest_p_max": 0.2,
+             "enforce_ftest": true, "keep_all": false, "penalty": 0.5, "starts": 4}
+```
+
+`families` is `{family: [min_order, max_order]}` (the block above is `mu2ecombine.DEFAULT_FAMILIES`; every family is listed in
+`mu2ecombine.ALL_FAMILIES`); `absorbs` the processes (patterns) the envelope replaces in the card, which stay in the model as
+fixed backgrounds of the sideband fits (`"*"`: every non-signal process); an order is accepted if p(chi2) > `chisq_p_min` (on
+Asimov data p(chi2 + ndof)), a family stops growing when the next order does not improve it with p(F) < `ftest_p_max`. Optional:
+`enforce_ftest`, `force_orders` (`{family: order}`), `keep_all`, `penalty` (RooMultiPdf NLL correction per parameter), `starts`
+(fit starting points), `name`, `title`. The process list still names the backgrounds (their shapes and rates are the fixed
+background of the fits and the Asimov data); `lnN` selections may name the envelope process (`"!env"`: the luminosity
+uncertainty does not apply to a data-driven background; the card never carries an lnN on the envelope) and `scale_params`
+and `mcstat_<channel>_env` include it. The yield scale of an envelope process is a free normalization, so a livetime scan
+changes the signal only. Because Combine's observed limit uses the data in the card, run `data: observed` tasks only on
+unblinded data: the blind window only keeps the window out of the envelope fits and marks it on the figures.
+The written model's fit results (accepted families/orders with chi2, p-values and F-test) are returned in
+`config_builder.json` under `channels.<ch>.envelope.written`; the full list of tested orders is in `model.json`.
+
+**`data`** (channel) names the `data_obs` of the card, default `{"source": "asimov"}` (the expected backgrounds):
+
+| source | keys | data |
+| --- | --- | --- |
+| `asimov` | | the expected backgrounds, including the absorbed processes |
+| `toy` | `seed` | the expected backgrounds of the model without envelopes, Poisson-fluctuated bin by bin (`numpy.random.default_rng(seed)`, one generator per seed, channels in order); override `data=toy` uses seed 123456 |
+| `sample` | `sample`, `hist` | histogram `hist` (default: the channel's `hist`) of a config sample weighted as its normalization says; flag the sample `"data": true` with `{"method": "weight", "weight": 1}` so it needs no channel |
+| `file` | `file`, `hist` | histogram `hist` (default: the channel's) of a ROOT file: the path inside the file, or a Mu2eEvtAna histogram path under its `Hist` directory; `{channel}` is replaced in both |
+| `model` | `model` | `data_obs` of the same channel of a model directory (the histogram of a binned channel, the data set of a workspace channel) |
+
+A `sample` whose `"data": true` is not a process: it needs no channel (and is not reported as unused), it is read only by `data`
+sources and honours `enable.<sample>` and `scale.<sample>`. The data are rebinned onto the channel binning (the bin edges
+must align). Data sources are an explicit choice for the analysis: nothing is taken from the data unless the config or the
+override names it.
+
 ## Overrides (flat scalars, for the CLI, MCP and Mu2eBO)
 
 | override | effect |
@@ -175,6 +218,9 @@ when figures are on.
 | `signal_scale` | multiplies the signal samples |
 | `livetime_scale` | multiplies every livetime-normalized sample (not the `ngen` ones, signal included) |
 | `shape.<ch>.<p>`, `function.`, `order.`, `fit_range_lo.`/`fit_range_hi.`, `shape_hists.`, `shape_combine.`, `params.`, `binned`, `rate_from.`, `rate_scale.`, `tail.`, `prior.<nuisance>` | **/2** the shape and rate treatments of a process; see "Shapes and rates per process" |
+| `envelope=0/1`, `envelope.<channel>=0/1` | **/2** switch the channel's background envelope off (the channel is then built from the process shapes alone) or on (requires an `envelope` block; `envelope=1` needs one in at least one channel) |
+| `data[.<channel>]=asimov` / `toy[:<seed>]` / `sample:<name>[:<hist>]` / `file:<path>[:<hist>]` | **/2** the data of the channel (or of every channel without its own `data.<channel>`), replacing its `data` block; see "Envelope and data" |
+| `data_model=<dir>` | **/2** `data_obs` of every channel from the model directory `<dir>` (a model written by this tool or `build_model.py`); wins over `data` |
 | `hist_dir`, `mc_stats=0/1` | as in the config |
 | `plots=0/1` | the model figures (default 1); see "Figures" |
 | `hist_files` (or the name in `inputs_param`), `inputs_param`, `allow_unused_inputs=0/1` | the step's input files (comma-separated), their parameter name, and the unused-inputs switch; see below |
@@ -291,5 +337,5 @@ numeric knobs to these keys (`params: {"scale.cosmics": "cosmics_scale"}`).
 
 Channels are 1D (one histogram path each). One process can feed several channels, but each process is one histogram per
 channel: a signal with several final-state components (e.g. a BNV signal split by decay mode) is several samples. Time or
-2D observables, `Pdf`, `Envelope` and data histograms are not described by the config; use a hand-written builder
+2D observables and `Pdf` shapes are not described by the config; use a hand-written builder
 for them (see `docs/workflow.md`).

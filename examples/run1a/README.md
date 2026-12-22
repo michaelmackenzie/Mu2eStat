@@ -9,6 +9,7 @@ datasets, the generated cosmic livetime, the rate uncertainties), so the models 
 | `mumem_75.json` | mu- --> e-, selection set 75, DIO + cosmic + RPC + pbar + RMC, `rmcN` rate uncertainty |
 | `mumep_40.json` | mu- --> e+, selection set 40, `rmcN` rate uncertainty |
 | `mumep_40_rmcfree.json` | the same with a floating RMC rate `rmcNorm` instead of `rmcN` (and the RMC dropped from `lumi`) |
+| `mumep_40_env.json` | `mumep_40` with the background envelope (`build_model.py --envelope`): the explicit `envelope` block (the mu2ecombine default families, `absorbs: "*"`, thresholds), Asimov data, `!env` on `lumi`, and the MDS data ensembles `data_mds3c` / `data_mds3d` as `"data": true` samples for `data=sample:data_mds3c` |
 
 One file per flavour: the config has no variants. Each process carries the analysis' own treatment, written out by
 `export_config.py: component_shape()` from `build_model.py`'s per-process choices (`FIT_PDF_TYPE=auto`): DIO and signal are
@@ -37,6 +38,7 @@ the exposure, rates and per-process choices once and writes the config:
 
 ```bash
 python examples/run1a/export_config.py --analysis-dir <mumep_ana>/analysis/combine --all -o examples/run1a
+# the envelope flavour of one model: --envelope (also adds --data-samples)
 python examples/run1a/export_config.py --analysis-dir <mumep_ana>/analysis/combine -p mumep -s 40 --rmc-free \
     --hist-dir /path/to/hists -o mumep_40_rmcfree.json        # one model; $MUMEP_ANA_COMBINE_DIR replaces --analysis-dir
 ```

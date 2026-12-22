@@ -19,7 +19,7 @@ the shape sets, UNCUT_SHAPE_SETS): the signal and DIO are templates, the other c
 cosmic/RPC/pbar with the sparse-MC uniform fallback, endpoint / exp_poly for the RMC, the mu- --> e- RMC fit from 98 MeV/c),
 the cosmic shape also uses the CRV-tagged set + 1000. `--functions` (unbinned fits, signal DSCB) and `--rmc-power` /
 `--rmc-endpoint` (the spectrum variations and their priors) are exported too. The DIO tail (`tail`: generated spectrum x response
-above 102 MeV/c, FIT_TAIL_MODEL=none switches it off) and the cosmic `rate_fallback` are exported. Not yet: control regions, the envelope. FIT_* environment variables that build_model.py
+above 102 MeV/c, FIT_TAIL_MODEL=none switches it off) and the cosmic `rate_fallback` are exported. The background envelope (`--envelope`, explicit families and thresholds) and the MDS data samples are exported. Not yet: control regions. FIT_* environment variables that build_model.py
 reads (FIT_SHAPE_RANGE_<COMP>, FIT_SHAPE_SETS_<COMP>, FIT_RMC_SHAPE, ...) are honoured the same way, so a variant of the
 analysis model can be exported. One config per model flavour: there are no variants; `--rmc-free` gives the flavour with a
 floating RMC rate (rmcNorm).
@@ -40,7 +40,8 @@ COLORS = {"signal": 600, "dio": 606, "cosmic": 856, "pbar": 613, "rpc_ext": 410,
           "rmc_ext_0n": 625, "rmc_ext_1n": 627, "rmc_int": 623, "rmc_int_0n": 623, "rmc_int_1n": 624}
 EXAMPLES = (("mumem_75", dict(process="mumem", selections=[75], rmc_free=False)),
             ("mumep_40", dict(process="mumep", selections=[40], rmc_free=False)),
-            ("mumep_40_rmcfree", dict(process="mumep", selections=[40], rmc_free=True)))
+            ("mumep_40_rmcfree", dict(process="mumep", selections=[40], rmc_free=True)),
+            ("mumep_40_env", dict(process="mumep", selections=[40], rmc_free=False, envelope=True, data_samples=True)))
 
 
 class Recorder:
@@ -151,16 +152,36 @@ def sample_entry(name, info, exposure, mode):
     return entry
 
 
+def envelope_block(bm, process):
+    """The explicit `envelope` block of build_model.py's `mc.Envelope(absorbs="*")`: every setting of the mu2ecombine defaults
+    written out (read from a default Envelope, so the block is what build_model.py builds)."""
+    e = bm.mc.Envelope(absorbs="*")
+    return {"families": {fam: list(orders) for fam, orders in e.families.items()}, "absorbs": "*",
+            "chisq_p_min": e.chisq_p_min, "ftest_p_max": e.ftest_p_max, "enforce_ftest": e.enforce_ftest,
+            "keep_all": e.keep_all, "penalty": e.penalty, "starts": e.starts, "title": bm.title(process, "env")}
+
+
+def data_sample_entries(samples):
+    """The MDS ensembles of samples.py (`--data mds3c|mds3d`) as config samples: unweighted data histograms (weight 1)."""
+    return [{"name": name, "title": f"Data ({name[5:]})", "files": [f"ConvAna.cnv_ana.{dataset}.m1.root"],
+             "files_mode": "pooled", "data": True, "normalization": {"method": "weight", "weight": 1.}}
+            for name, (dataset, nevents) in samples.DATA.items()]
+
+
 def export(analysis_dir, process, selections, rmc_free=False, exposure_name="run1a", two_bb=False, reference=None,
-           name=None, hist_dir=HIST_DIR, functions=False, rmc_power="off", rmc_endpoint="off"):
-    """The config (a dict) of the model `build_model.py -p <process> -s "<selections>" [--rmc-free]` builds."""
+           name=None, hist_dir=HIST_DIR, functions=False, rmc_power="off", rmc_endpoint="off", envelope=False,
+           data_samples=False):
+    """The config (a dict) of the model `build_model.py -p <process> -s "<selections>" [--rmc-free] [--envelope]` builds.
+    envelope: the background envelope of every non-control channel (and `lumi` does not apply to it); data_samples: the MDS
+    data ensembles as samples (data source `sample`)."""
     samples, bm = load_analysis(analysis_dir)
     exposure = samples.Exposure(exposure_name, two_bb)
     if reference:
         exposure.reference = reference
     infos = samples.dataset_info(exposure)
     mode = exposure.hist_mode
-    name = name or "_".join([process] + [str(s) for s in selections] + (["rmcfree"] if rmc_free else []))
+    name = name or "_".join([process] + [str(s) for s in selections] + (["rmcfree"] if rmc_free else [])
+                            + (["env"] if envelope else []))
 
     sample_cfg, channels, present = {}, [], []
     for sel in selections:
@@ -186,11 +207,14 @@ def export(analysis_dir, process, selections, rmc_free=False, exposure_name="run
               "processes": procs}
         if region.has_signal:
             ch["blind"] = list(bm.BLIND[process])
+        if envelope:
+            ch["data"] = {"source": "asimov"}
+            ch["envelope"] = envelope_block(bm, process)
         channels.append(ch)
 
     # the rate uncertainties of the analysis, as it declares them (only those that act on a process of the model)
     rec = Recorder()
-    samples.rate_uncertainties(rec, rmc_floating=rmc_free, data_driven=[])
+    samples.rate_uncertainties(rec, rmc_floating=rmc_free, data_driven=["env"] if envelope else [])
     lnN = [x for x in rec.lnN_ if any(_applies(p, x["processes"]) for p in present)]
     for x in lnN:
         if x["group"] is None:
@@ -200,7 +224,7 @@ def export(analysis_dir, process, selections, rmc_free=False, exposure_name="run
     cfg = {
         "schema": SCHEMA, "name": name,
         "description": f"Run 1A {process} model, selection set(s) {' '.join(map(str, selections))}"
-                       f"{', floating RMC rate (rmcNorm)' if rmc_free else ''}; the shapes of build_model.py (with the DIO tail replacement where the window reaches it). Written by "
+                       f"{', floating RMC rate (rmcNorm)' if rmc_free else ''}{', with the background envelope (discrete profiling) absorbing the backgrounds' if envelope else ''}; the shapes of build_model.py (with the DIO tail replacement where the window reaches it). Written by "
                        "export_config.py from the analysis' samples.py and build_model.py: edit the numbers or regenerate.",
         "hist_dir": hist_dir,
         "workspace": True,
@@ -208,7 +232,7 @@ def export(analysis_dir, process, selections, rmc_free=False, exposure_name="run
         "figure_label": list(bm.figure_label(exposure)),
         "card_comments": [f"N(POT): {exposure.npot:.3e}", f"Livetime: {exposure.livetime:.3e}",
                           f"N(muons): {exposure.nmuons:.3e}"],
-        "samples": list(sample_cfg.values()),
+        "samples": list(sample_cfg.values()) + (data_sample_entries(samples) if data_samples else []),
         "channels": channels,
         "rate_params": rate_params,
         "scale_params": {"processes": "*", "range": [0., 100.], "frozen": True},
@@ -242,6 +266,8 @@ def main(argv=None):
     p.add_argument("-p", "--process", choices=("mumem", "mumep"), default="mumem")
     p.add_argument("-s", "--selections", default="20", help="selection sets, space separated (one channel each)")
     p.add_argument("--rmc-free", action="store_true", help="floating RMC rate (rmcNorm) instead of the rmcN uncertainty")
+    p.add_argument("--envelope", action="store_true", help="a background envelope in every non-control channel (build_model.py --envelope)")
+    p.add_argument("--data-samples", action="store_true", help="add the MDS data ensembles (data_mds3c, data_mds3d) as samples")
     p.add_argument("--functions", action="store_true", help="unbinned fits and a DSCB signal (build_model.py --functions)")
     p.add_argument("--rmc-power", choices=("off", "constrained", "free"), default="off",
                    help="RMCPower spectrum variations of the 0n RMC and their prior (build_model.py default: off without a "
@@ -252,7 +278,7 @@ def main(argv=None):
     p.add_argument("--reference", type=float, help="branching fraction at r = 1 (default: the analysis')")
     p.add_argument("--name", help="model name (default: <process>_<sets>[_rmcfree])")
     p.add_argument("--hist-dir", default=HIST_DIR, help=f"hist_dir of the config (default {HIST_DIR})")
-    p.add_argument("--all", action="store_true", help="write the example models (mumem_75, mumep_40, mumep_40_rmcfree) to -o <dir>")
+    p.add_argument("--all", action="store_true", help="write the example models (mumem_75, mumep_40, mumep_40_rmcfree, mumep_40_env) to -o <dir>")
     p.add_argument("-o", "--output", required=True, help="output file (a directory with --all)")
     args = p.parse_args(argv)
     common = dict(exposure_name=args.exposure, two_bb=args.two_bb, reference=args.reference, hist_dir=args.hist_dir,
@@ -263,7 +289,7 @@ def main(argv=None):
             write(export(args.analysis_dir, name=name, **kw, **common), os.path.join(args.output, f"{name}.json"))
         return 0
     write(export(args.analysis_dir, args.process, [int(s) for s in args.selections.split()], args.rmc_free, name=args.name,
-                 **common), args.output)
+                 envelope=args.envelope, data_samples=args.data_samples or args.envelope, **common), args.output)
     return 0
 
 

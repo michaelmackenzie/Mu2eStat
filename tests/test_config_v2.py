@@ -170,7 +170,8 @@ class Run1AExampleTests(unittest.TestCase):
         return sorted(f for f in os.listdir(self.DIR) if f.endswith(".json"))
 
     def test_examples_validate_and_describe(self):
-        self.assertEqual(self.files(), ["mumem_75.json", "mumep_40.json", "mumep_40_rmcfree.json"])
+        self.assertEqual(self.files(), ["mumem_75.json", "mumep_40.json", "mumep_40_env.json",
+                                       "mumep_40_rmcfree.json"])
         for f in self.files():
             path = os.path.join(self.DIR, f)
             with open(path) as fh:
@@ -183,6 +184,9 @@ class Run1AExampleTests(unittest.TestCase):
             for s in cfg["samples"]:
                 self.assertFalse(any(os.path.isabs(x) for x in s["files"]), s)
                 n = s["normalization"]
+                if s.get("data"):                       # a data ensemble: unweighted histograms
+                    self.assertEqual(n, {"method": "weight", "weight": 1.})
+                    continue
                 self.assertTrue("ngen" in n or "generated_livetime" in n, s["name"])      # every count is explicit
                 self.assertIn("events", n)
             d = cb.describe_config(path)
