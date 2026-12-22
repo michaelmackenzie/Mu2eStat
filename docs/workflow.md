@@ -37,6 +37,9 @@ The selections (cuts, sets, control regions) are a JSON file; start from
 `Mu2eEvtAna/data/selections/run1a_mumem_example.json`, and see the "Configurable selection sets" section of the Mu2eEvtAna
 README. `python Mu2eEvtAna/python/selection_config.py my_selections.json` validates a file without ROOT.
 
+To test a tighter cut on an existing set without re-running Mu2eEvtAna, re-fill the set from its per-event tree and get the
+limit: [selection_test.md](selection_test.md).
+
 The output is `<Analyzer>.<function>.<tag>.m<mode>.root`, with the histograms under `Ana/Hist/<type>_<set>/` and the
 normalization counts (N(gen), livetime) in the `Norm` tree. Use one file per sample (signal, each background). Copy them to
 a directory visible from the Mu2eStat shell (for example under `/exp/mu2e/data/users/$USER`).

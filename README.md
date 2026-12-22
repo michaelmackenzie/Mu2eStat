@@ -97,6 +97,7 @@ the types of the builder's defaults. `--model` accepts a model directory (with `
 | `fit_diagnostics` | Signal+background FitDiagnostics fit (Asimov at `signal_strength` or observed); pre-/post-fit stacks and nuisance pull figures | `r_fit`, `r_err_lo`, `r_err_hi`, `fit_status`, `n_nuisances` |
 | `compare_models` | Compare two written models (this and `other`): cards, rates, fits, shapes bin by bin, workspace parameters | `identical`, `n_rate_diffs`, `max_shape_rel_diff`, `max_param_rel_diff` |
 | `parameter_scan` | Profile-likelihood scan of one parameter (MultiDimFit grid), channels can be masked (`mask_channels`): best fit, 68/95% intervals, figure | `best`, `lo68`, `hi68`, `lo95`, `hi95` |
+| `selection_test` | Extra cut on a Mu2eEvtAna selection set, re-filled from the per-event trees (`model` is a config JSON, [docs/selection_test.md](docs/selection_test.md)): re-fills the sample files, builds the model of the new set, runs `limits` | `limit_exp_0` (and the other `limits` metrics), `eff_<sample>_<set>`, `yield_<channel>_<process>` |
 | `nuisance_comparison` | Limit with all nuisances profiled vs. frozen | `limit_exp_0_full`, `limit_exp_0_frozen`, `systematic_degradation` |
 
 The exposure scan needs the model to declare `model.rate_param("yieldScale", processes="*")`. Each scan point sets and freezes

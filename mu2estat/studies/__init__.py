@@ -10,7 +10,8 @@ from .limits import limits
 from .livetime_scan import livetime_scan
 from .nuisance_comparison import nuisance_comparison
 from .parameter_scan import parameter_scan
+from .selection_test import selection_test
 from .significance import significance
 
 __all__ = ["limits", "significance", "livetime_scan", "fit_range_scan", "bias_test", "envelope_scan",
-           "nuisance_comparison", "fit_diagnostics", "compare_models", "parameter_scan"]
+           "nuisance_comparison", "fit_diagnostics", "compare_models", "parameter_scan", "selection_test"]

@@ -224,6 +224,18 @@ TASKS = {t.name: t for t in (
               _p("ranges", "extra --setParameterRanges entries 'a=lo,hi:b=lo,hi' (the scan range of the parameter is added)", "text", ""),
               EXTRA, _p("timeout", "timeout of the Combine call [s]", "int", 600, minimum=1), _p("plots", "write parameter_scan.png", "bool", True)),
              ("parameter", "best", "lo68", "hi68", "err_lo68", "err_hi68", "lo95", "hi95", "err_lo95", "err_hi95", "n_points")),
+    TaskSpec("selection_test", "Expected limit with an extra cut on a Mu2eEvtAna selection set, re-filled from the per-event trees (`model` is a config-builder JSON config): "
+             "re-fills the sample files into <out>/hists, builds the model with the new set, runs the limits.", studies.selection_test,
+             (_p("refill", "JSON list of {in_set, out_set, cut} (several sets, e.g. a signal set and its CRV-tagged set); cut = C++ expression of the tree branch names", "text", ""),
+              _p("in_set", "set whose tree is cut (with out_set and cut, one more refill spec)", "text", ""),
+              _p("out_set", "new set number (must not exist in the files)", "text", ""),
+              _p("cut", "C++ expression of the tree branch names, ANDed with the set's own selection, e.g. 'trk_t0 > 700'", "text", ""),
+              _p("overrides", "config builder overrides, 'key=value key=value' (hist_dir selects the input directory)", "text", ""),
+              _p("copy_variations", "allow a config that reads sys_<set> variations of a re-filled set: they are copied from the original set (with a warning), not re-filled", "bool", False),
+              _p("overwrite", "replace an out_set that already exists in the input files", "bool", False),
+              MASK, CL, _p("data", "asimov, blind or observed (as limits)", "text", "asimov", choices=("asimov", "blind", "observed")),
+              R_MIN, R_MAX, _p("expect_signal", "signal strength of the Asimov data", default=0.), FREEZE, SETP, EXTRA, TIMEOUT),
+             LIMIT_METRICS),   # also in metadata: eff_/n_in_/n_out_/entries_/sumw_<sample>_<out_set>, yield_<channel>_<process>
     TaskSpec("nuisance_comparison", "Expected limit with all nuisances profiled versus nuisances frozen (statistics only).",
              studies.nuisance_comparison,
              (_p("freeze", "what to freeze in the second fit", "text", "allConstrainedNuisances"), CL, R_MIN, R_MAX, SETP, EXTRA, TIMEOUT),
