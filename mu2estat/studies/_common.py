@@ -112,14 +112,16 @@ def resolve_model(model):
     return info
 
 
-def workspace_for(info, workdir, name="model", timeout=300):
-    """Path of the workspace of a model (built once per work directory with the model's own text2workspace options)."""
+def workspace_for(info, workdir, name="model", timeout=300, extra_options=()):
+    """Path of the workspace of a model (built once per work directory with the model's own text2workspace options plus
+    `extra_options`, e.g. ['--channel-masks'])."""
     if info.is_workspace:
         return info.card
     out = os.path.join(workdir, f"{name}.root")
     if os.path.isfile(out) and os.path.getmtime(out) >= os.path.getmtime(info.card):
         return out
-    r = runner.text2workspace(info.card, out, info.t2w_options, timeout=timeout,
+    options = list(info.t2w_options) + list(extra_options)
+    r = runner.text2workspace(info.card, out, options, timeout=timeout,
                               log_path=os.path.join(workdir, "logs", f"{name}_text2workspace.log"))
     if not r.ok:
         raise StudyError(f"text2workspace failed ({r.error}); see {r.log_path}")
@@ -202,6 +204,21 @@ def poi_args(info, r_min=None, r_max=None):
     if len(info.pois) > 1:
         args += ["--redefineSignalPOIs", info.poi]
     return args
+
+
+def channel_masks(info, channels):
+    """(extra text2workspace options, `mask_<channel>=1` --setParameters entries) that exclude `channels` (a list or comma
+    list) from the fit. Needs a model directory with its channel list; the workspace must be made with --channel-masks."""
+    names = split_list(channels)
+    if not names:
+        return [], []
+    if info.channels:
+        unknown = [c for c in names if c not in info.channels]
+        if unknown:
+            raise StudyError(f"unknown channels {unknown} to mask; the model has {list(info.channels)}")
+    if len(names) >= len(info.channels or names) and info.channels:
+        raise StudyError("mask_channels masks every channel of the model")
+    return ["--channel-masks"], [f"mask_{c}=1" for c in names]
 
 
 def need_ok(r, what):

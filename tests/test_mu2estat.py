@@ -154,6 +154,21 @@ class TestBuilders(unittest.TestCase):
             builders.build_model(TOY, os.path.join(tmpdir(), "models", "bad"), {"nonsense": "1"})
 
 
+class TestScanIntervals(unittest.TestCase):
+    """parameter_scan's interval from a 2*deltaNLL curve (no Combine needed)."""
+
+    def test_interval(self):
+        import numpy as np
+        from mu2estat.studies.parameter_scan import interval
+        x = np.linspace(-4., 4., 81)
+        self.assertEqual(interval(x, (x - 1.) ** 2, 1.)[0] is not None, True)
+        lo, hi = interval(x, (x - 1.) ** 2, 1.)
+        self.assertAlmostEqual(lo, 0., places=6)
+        self.assertAlmostEqual(hi, 2., places=6)
+        self.assertEqual(interval(x, np.maximum(x, 0.) ** 2, 1.), (None, 1.0))     # flat on the left: open interval
+        self.assertEqual(interval(x, np.full(81, 0.), 1.), (None, None))
+
+
 class TestRegistry(unittest.TestCase):
     def test_consistent_with_functions(self):
         self.assertEqual(check_registry(), [])
@@ -362,6 +377,45 @@ class TestStudies(unittest.TestCase):
         md = r["metadata"]
         self.assertTrue(set(TASKS["nuisance_comparison"].metrics) <= set(md))
         self.assertGreaterEqual(md["limit_exp_0_full"], md["limit_exp_0_frozen"] * 0.98)   # nuisances never help
+
+    def test_limits_with_masked_channel(self):
+        d = toy_model("cr", control_region=1)
+        full = run_task("limits", d, work("mask_full"))
+        sr = run_task("limits", d, work("mask_sr"), {"mask_channels": "cr"})
+        for r in (full, sr):
+            self.assertEqual(r["status"], "success", r["message"])
+        self.assertEqual(sr["metadata"]["masked_channels"], ["cr"])
+        # the control region constrains the free background rate: leaving it out cannot improve the limit
+        self.assertGreaterEqual(sr["metadata"]["limit_exp_0"], 0.99 * full["metadata"]["limit_exp_0"])
+        self.assertNotEqual(sr["metadata"]["limit_exp_0"], full["metadata"]["limit_exp_0"])
+        for bad, text in (("nope", "unknown channels"), ("sr,cr", "every channel")):
+            e = run_task("limits", d, work("mask_bad"), {"mask_channels": bad})
+            self.assertEqual(e["status"], "error")
+            self.assertIn(text, e["message"])
+
+    def test_parameter_scan(self):
+        d = toy_model("cr", control_region=1)
+        both = run_task("parameter_scan", d, work("scan_both"), {"parameter": "k_bkg", "scan_min": "0.5", "scan_max": "1.5",
+                                                                  "points": "21", "freeze": "r"})
+        cr = run_task("parameter_scan", d, work("scan_cr"), {"parameter": "k_bkg", "scan_min": "0.5", "scan_max": "1.5",
+                                                              "points": "21", "freeze": "r", "mask_channels": "sr"})
+        for r in (both, cr):
+            self.assertEqual(r["status"], "success", r["message"])
+            md = r["metadata"]
+            self.assertTrue(set(TASKS["parameter_scan"].metrics) <= set(md))
+            self.assertAlmostEqual(md["best"], 1., delta=0.06)                 # Asimov data: the background rate is 1
+            self.assertLess(md["err_lo68"], 0.)
+            self.assertGreater(md["err_hi68"], 0.)
+            self.assertLess(md["err_lo95"], md["err_lo68"])
+            self.assertGreater(md["err_hi95"], md["err_hi68"])
+        self.assertEqual(cr["metadata"]["masked_channels"], ["sr"])
+        width = lambda r: r["metadata"]["hi68"] - r["metadata"]["lo68"]      # noqa: E731
+        self.assertGreaterEqual(width(cr), width(both) * 0.99)             # one channel constrains it no better than two
+        for params, text in (({}, "give parameter"), ({"parameter": "k_bkg"}, "scan_min < scan_max"),
+                             ({"parameter": "k_bkg", "scan_min": "1", "scan_max": "0"}, "scan_min < scan_max")):
+            e = run_task("parameter_scan", d, work("scan_bad"), params)
+            self.assertEqual(e["status"], "error")
+            self.assertIn(text, e["message"])
 
     def test_envelope_scan(self):
         d = toy_model("env", bkg_envelope=1)

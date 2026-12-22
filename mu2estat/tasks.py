@@ -144,11 +144,13 @@ EXTRA = _p("extra_args", "extra Combine arguments, quoted as one string (shell q
            "option replaces the task's occurrence of it); also accepted as 'combine_args'", "text", "")
 TIMEOUT = _p("timeout", "timeout of each Combine call [s]", "int", 300, minimum=1)
 
+MASK = _p("mask_channels", "channels left out of the fit (comma list; Combine channel masks), e.g. the signal region alone of a model with control regions", "text", "")
+
 LIMIT_METRICS = ("limit_obs", "limit_exp_m2", "limit_exp_m1", "limit_exp_0", "limit_exp_p1", "limit_exp_p2")
 
 TASKS = {t.name: t for t in (
     TaskSpec("limits", "Expected (Asimov/blind) and observed upper limits on the signal strength.", studies.limits,
-             (CL, _p("data", "asimov: background-only Asimov data (the observed limit is then the median expected); blind: expected only; observed: the data in the card",
+             (MASK, CL, _p("data", "asimov: background-only Asimov data (the observed limit is then the median expected); blind: expected only; observed: the data in the card",
                      "text", "asimov", choices=("asimov", "blind", "observed")),
               R_MIN, R_MAX, _p("expect_signal", "signal strength of the Asimov data", default=0.), FREEZE, SETP, EXTRA, TIMEOUT),
              LIMIT_METRICS),
@@ -211,6 +213,17 @@ TASKS = {t.name: t for t in (
              ("identical", "n_card_files_differing", "n_card_files_reordered", "n_rate_diffs", "max_rate_rel_diff", "n_fit_diffs",
               "n_shape_diffs", "max_shape_rel_diff", "n_param_diffs", "max_param_rel_diff", "max_dataset_rel_diff",
               "max_pdf_rel_diff"), uses_combine=False),
+    TaskSpec("parameter_scan", "Profile-likelihood scan of one parameter (MultiDimFit grid), optionally with channels masked: best fit and 68/95% intervals.",
+             studies.parameter_scan,
+             (_p("parameter", "the parameter to scan (a nuisance, rate parameter or the signal strength)", "text", ""),
+              _p("scan_min", "lower end of the scan range"), _p("scan_max", "upper end of the scan range"),
+              _p("points", "grid points", "int", 41, minimum=3),
+              _p("signal_strength", "signal strength of the Asimov data", default=0.),
+              _p("data", "asimov: background-only Asimov data (r = signal_strength); observed: the data in the card", "text", "asimov",
+                 choices=("asimov", "observed")), MASK, FREEZE, SETP,
+              _p("ranges", "extra --setParameterRanges entries 'a=lo,hi:b=lo,hi' (the scan range of the parameter is added)", "text", ""),
+              EXTRA, _p("timeout", "timeout of the Combine call [s]", "int", 600, minimum=1), _p("plots", "write parameter_scan.png", "bool", True)),
+             ("parameter", "best", "lo68", "hi68", "err_lo68", "err_hi68", "lo95", "hi95", "err_lo95", "err_hi95", "n_points")),
     TaskSpec("nuisance_comparison", "Expected limit with all nuisances profiled versus nuisances frozen (statistics only).",
              studies.nuisance_comparison,
              (_p("freeze", "what to freeze in the second fit", "text", "allConstrainedNuisances"), CL, R_MIN, R_MAX, SETP, EXTRA, TIMEOUT),
