@@ -126,6 +126,27 @@ about 15 minutes; 100000: tens of seconds).
   them only the optimized cuts are written (and the task warns). Edges are written at full precision (`> edge` as `gt`,
   `< edge` as `max`; a scalar `veto` as an `any` of two cuts), so the JSON set selects exactly the candidates of the optimizer.
   Non-finite values never pass, as in the optimizer.
+* **Legacy-style outputs** (parameter `outputs`, comma list of `roc`, `validation`, `summary`, `strings`, or `all` (default) / `none`;
+  all listed in the result `files`), the content of what `optimize_selection_fast.C` writes and prints:
+  * `roc.png`: background rejection and the relative figure of merit (train solid, test dashed, each scaled by the train maximum)
+    along the greedy path vs signal efficiency; `roc_grid.png`: the efficiency-rejection plane with the `n_grid` random points, the
+    path (train, test) and the top candidates (numbered stars). Written by matplotlib (Agg), PNG only.
+  * `cut_validation.txt`: the greedy path with efficiency, figure of merit gain and rejection of both halves (the legacy file
+    `cut_validation.txt`); `cut_validation_c<rank>.txt` per top candidate: for each cut the yield and efficiency (relative to the
+    preselection) of every sample with all the *other* cuts (`n_minus_1`) and cumulatively (cuts in the variable order), for all
+    events and the train/test halves (each half estimates the full yield). The same data are in `candidates.json`
+    (`candidates[].validation`, and `path` for the greedy path).
+  * `cut_strings.txt` (path: efficiency, background fraction, gain, cut string) and `top_candidates.txt` (ranked candidates with
+    their full selection strings).
+  * `summary.txt`: the setup, preselection, samples, baseline, path, candidate table, best selection with per-sample yields and
+    the cross-check result.
+* **Tree cross-check** (`crosscheck_top_n`, default 1, 0 = off): S, B and the per-sample yields of the best N candidates (and of
+  the preselection alone) are recomputed with ROOT RDataFrame straight from the `trs` trees (same entries as loaded, thinning
+  included) using the candidate's C++ `cpp` string, the window and the tree weights, and compared with the numpy result
+  (`crosscheck.txt`, `candidates[].crosscheck`, metadata `crosscheck_ok`, `crosscheck_max_rel_diff`). A relative difference
+  above 1e-6 is flagged with a task warning ("tree cross-check MISMATCH"): the C++ strings that `selection_test` uses would then not
+  select what the optimizer evaluated. Sideband weights are not checked (the real background yield is). Needs ROOT; without it a
+  warning is given and the other outputs are written.
 * The C++ strings: `(trk_qual > 0.3) && (Sum(trk_upstream_dts >= 40 && trk_upstream_dts <= 110) == 0) && ...`, for
   `selection_test` ([selection_test.md](selection_test.md), array cuts use the VecOps helpers).
 

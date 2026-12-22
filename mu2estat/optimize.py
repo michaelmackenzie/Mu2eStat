@@ -698,7 +698,8 @@ def load_dataset(config, specs, set_id=None, window=None, observable="trk_p", ov
     byp = {sp.label: [] for sp in specs if sp.condition and not _one_sided(sp) and sp.condition["mode"] == "or"}
     dead = {sp.label: [] for sp in specs if sp.condition and sp.array and sp.condition["mode"] == "and"}
     info = dict(set=set_id, window=window, observable=observable, samples={}, warnings=[],
-                preselection=preselection_report(pre, used_flavour, preselection), thinning={})
+                preselection=preselection_report(pre, used_flavour, preselection), thinning={}, files=[],
+                flat_samples=flat_samples, flat_window=list(flat_window) if flat_window else None)
     names = list(parts)
     for isamp, name in enumerate(names):
         signal = flags[name]
@@ -719,6 +720,7 @@ def load_dataset(config, specs, set_id=None, window=None, observable="trk_p", ov
             n_read = len(a["weight"])
             if remaining is not None:
                 remaining -= n_read
+            info["files"].append(dict(sample=name, path=path, weight=fw * scale, read=int(n_read), entries=int(n_entries)))
             x = np.asarray(a[observable], dtype=np.float64)
             w = np.asarray(a["weight"], dtype=np.float64) * fw * scale
             ok = np.ones(len(x), dtype=bool)
@@ -913,17 +915,51 @@ def _full_cpp(pre_cpp, cuts_summary):
     return pre_cpp if opt == "1" else f"{pre_cpp} && {opt}"
 
 
-def _sample_yields(ds, mask):
-    """{sample: {S|B, B_side}} of the events passing `mask` (the weights as loaded, not doubled by the split)."""
+def _sample_yields(ds, mask, scale=1.):
+    """{sample: yield} of the events passing `mask` (the weights as loaded, not doubled by the split; `scale` 2 for one
+    half of a split, which then estimates the full yield)."""
     out = {}
     ev = ds.events
     for i, n in enumerate(ds.names):
         m = mask & (ds.sample == i)
         if ds.signal[n]:
-            out[n] = float(ev.w_sig[m].sum())
+            out[n] = float(ev.w_sig[m].sum()) * scale
         else:
-            out[n] = float(np.real(ev.w_bkg[m]).sum())
+            out[n] = float(np.real(ev.w_bkg[m]).sum()) * scale
     return out
+
+
+def _halves(ds, split):
+    """{label: (mask over all events, weight scale)} of the full sample and, with a split, the train (even) and test (odd) halves."""
+    n = ds.events.size
+    out = {"all": (np.ones(n, dtype=bool), 1.)}
+    if split:
+        even = ds.events.event_numbers % 2 == 0
+        out["train"], out["test"] = (even, 2.), (~even, 2.)
+    return out
+
+
+def candidate_validation(ds, cuts, split):
+    """Per-cut validation of one selection (`cuts`: the CutVar list): for each applied cut, in the order of the variable
+    list, the yield of each sample without that cut but with all the others ("n_minus_1") and with that cut and the ones
+    before it ("cumulative"), for all events and, with a split, the train and test halves (each estimating the full yield).
+    {"samples": names, "signal": {name: bool}, "baseline": {half: yields}, "total": {half: yields}, "cuts": [...]}."""
+    ev = ds.events
+    halves = _halves(ds, split)
+    masks = [(i, core.passes_events(v, ev)) for i, v in enumerate(cuts) if v.applied]
+
+    def yields(mask):
+        return {h: _sample_yields(ds, mask & hm, sc) for h, (hm, sc) in halves.items()}
+    ones = np.ones(ev.size, dtype=bool)
+    rows, cum = [], ones.copy()
+    for k, (i, m) in enumerate(masks):
+        others = ones.copy()
+        for j, (_, mj) in enumerate(masks):
+            if j != k:
+                others &= mj
+        cum &= m
+        rows.append(dict(name=ds.specs[i].label, n_minus_1=yields(others), cumulative=yields(cum)))
+    return dict(samples=list(ds.names), signal=dict(ds.signal), baseline=yields(ones), total=yields(cum), cuts=rows)
 
 
 def _yields(cuts, events):
@@ -964,6 +1000,10 @@ def optimize(dataset, fom="s_over_sqrt_b", sideband_extrap=None, step=0.01, end_
     res = core.multi_start_optimize(cuts, train, step, end_eff, f, seeds=seed_sets, n_random=n_random)
     base_s, base_b = _yields(cuts, events)
     baseline = dict(s=base_s, b=_b(base_b), fom=f(base_s, base_b))
+    if split:
+        for key, half in (("train", train), ("test", test)):
+            hs, hb = _yields(cuts, half)
+            baseline[key] = dict(s=hs, b=_b(hb), fom=f(hs, hb))
     if res["best"] is None:
         raise OptimizeError("the greedy path found no cut that reduces the signal: check the variable ranges and the step")
     # candidates: every refined start and every point of the greedy path's best, deduplicated
@@ -990,11 +1030,22 @@ def optimize(dataset, fom="s_over_sqrt_b", sideband_extrap=None, step=0.01, end_
     ranked.sort(key=lambda c: c["fom_test" if split else "fom_train"], reverse=True)
     for i, c in enumerate(ranked, 1):
         c["rank"] = i
-    out = dict(candidates=ranked[:max(1, int(top_n))], n_candidates=len(ranked), baseline=baseline, split=bool(split),
+    cuts_by_summary = {key: cs for key, (cs, _) in pool.items()}
+    for c in ranked[:max(1, int(top_n))]:
+        c["validation"] = candidate_validation(dataset, cuts_by_summary[json.dumps(c["cuts"], sort_keys=True)], split)
+    path = []
+    for sel in res["greedy_path"]:
+        s_tr, b_tr = _yields(sel.cuts, train)
+        s_te, b_te = _yields(sel.cuts, test)
+        path.append(dict(cuts=_cut_summary(sel.cuts, specs), cpp=cpp_selection(_cut_summary(sel.cuts, specs)),
+                         s_train=s_tr, b_train=_b(b_tr), fom_train=f(s_tr, b_tr),
+                         s_test=s_te, b_test=_b(b_te), fom_test=f(s_te, b_te)))
+    out = dict(candidates=ranked[:max(1, int(top_n))], path=path, n_candidates=len(ranked), baseline=baseline, split=bool(split),
                fom=fom, step=step, end_eff=end_eff, n_random=n_random, rank_by="fom_test" if split else "fom_train",
                greedy_steps=len(res["greedy_path"]))
     if n_grid:
         g = core.random_grid_search(cuts, train, int(n_grid), f, rng=np.random.default_rng(seed))
+        out["grid_points"] = np.array([[r["eff"], r["rejection"], r["fom"]] for r in g])   # all points, for the figures
         g = sorted(g, key=lambda r: r["fom"], reverse=True)[:2000]
         out["grid"] = [{k: r[k] for k in ("eff", "rejection", "fom", "n_sig", "n_bkg")} for r in g]
     return out

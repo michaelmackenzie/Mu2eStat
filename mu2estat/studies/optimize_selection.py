@@ -86,7 +86,8 @@ def optimize_selection(model, workdir, variables="", in_set="", window="", obser
                        end_eff=0.3, n_random=5, n_grid=0, split=True, top_n=5, seeds="", samples="", flat_samples="",
                        flat_window="", sidebands="", sideband_extrap=None, overrides="", base_selections="", base_set="",
                        first_id=9500, name_prefix="opt", check_top_n=0, check_out_set="", jobs=2, cl=0.90, data="asimov",
-                       mask_channels="", extra_args="", timeout=300, preselection="legacy", flavour="auto", max_entries=""):
+                       mask_channels="", extra_args="", timeout=300, preselection="legacy", flavour="auto", max_entries="",
+                       outputs="all", crosscheck_top_n=1):
     """Optimize cuts on the per-event trees of the sample files of a config, ranked by a figure of merit.
 
     `model` is a config-builder JSON config: its samples (files, normalization from the Norm trees or explicit numbers) with
@@ -105,9 +106,20 @@ def optimize_selection(model, workdir, variables="", in_set="", window="", obser
     defaults); they are written into the selection sets, the C++ refill strings and candidates.json, and the efficiencies
     are relative to them. `flavour` (mumem|mumep|auto) selects the legacy charge and mu- -> e- only cuts.
     `max_entries`: weight-preserving thinning, a number (signal samples; legacy 100000) or a JSON object
-    {sample|signal|background|all: n}: the first n tree entries are read and the weights scaled by N_total / n."""
-    from .. import optimize as op
+    {sample|signal|background|all: n}: the first n tree entries are read and the weights scaled by N_total / n.
 
+    `outputs` (comma list of roc|validation|summary|strings, `all`, `none`; default all): the legacy-style files in the
+    work directory: roc.png/roc_grid.png, cut_validation.txt and cut_validation_c<rank>.txt, summary.txt, cut_strings.txt and
+    top_candidates.txt. `crosscheck_top_n` (default 1, 0 = off): S, B and the per-sample yields of the best N candidates are
+    recomputed from the trees with ROOT RDataFrame and the C++ cut strings (crosscheck.txt); a mismatch is a warning."""
+    from .. import optimize as op
+    from .. import optimize_outputs as oo
+
+    try:
+        out_groups = oo.parse_outputs(outputs)
+    except ValueError as e:
+        raise StudyError(str(e)) from None
+    crosscheck_top_n = max(int(crosscheck_top_n or 0), 0)
     top_n = max(int(top_n), int(check_top_n), 1)
     try:
         specs = op.parse_variables(_variables(variables))
@@ -148,6 +160,24 @@ def optimize_selection(model, workdir, variables="", in_set="", window="", obser
         warnings.append("selections.json holds only the optimized cuts: the trees contain the candidates that passed the "
                         f"selection of set {ds.info['set']}, so a JSON set must add that selection (base_selections/base_set)")
     files = [sel_path]
+    grid_points = res.pop("grid_points", None)
+    res_plot = dict(res, grid_points=grid_points)
+    cc = None
+    if crosscheck_top_n or out_groups:
+        try:
+            files_out, cc = oo.write_outputs(res_plot, ds, workdir, out_groups, crosscheck_top_n)
+        except RuntimeError as e:                       # ROOT missing: the other outputs are written without it
+            warnings.append(str(e))
+            files_out, cc = oo.write_outputs(res_plot, ds, workdir, out_groups, 0)
+        files += files_out
+        if cc is not None:
+            meta["crosscheck_ok"] = cc["ok"]
+            meta["crosscheck_max_rel_diff"] = cc["max_rel_diff"]
+            for row in cc["rows"]:
+                cands[row["rank"] - 1]["crosscheck"] = {k: v for k, v in row.items() if k != "cpp"}
+            if not cc["ok"]:
+                warnings.append(f"tree cross-check MISMATCH (max relative difference {cc['max_rel_diff']:.2e}, tolerance "
+                                f"{cc['tolerance']:g}): the numpy yields differ from the trees with the C++ cut strings; see crosscheck.txt")
 
     if int(check_top_n) > 0:
         parts = op._norm_parts(model, ov, _names(samples) or None)[0]
@@ -195,6 +225,7 @@ def optimize_selection(model, workdir, variables="", in_set="", window="", obser
                sideband_extrap=sideband_extrap if sides else None, selections_file=sel_path, candidates=cands)
     if "grid" in res:
         out["grid"] = res["grid"]
+    out["path"] = res["path"]
     cand_path = os.path.join(workdir, "candidates.json")
     runner.write_json(cand_path, out)
     files.append(cand_path)
