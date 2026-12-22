@@ -110,6 +110,9 @@ class TestCombineArgs(unittest.TestCase):
 
     def test_every_task_accepts_it(self):
         for name, spec in TASKS.items():
+            if not spec.uses_combine:                      # compare_models reads files only
+                self.assertIsNone(spec.param("extra_args"), name)
+                continue
             self.assertIsNotNone(spec.param("extra_args"), name)
             self.assertEqual(spec.prepare({"combine_args": "--x 1"})["extra_args"], "--x 1")
             self.assertIn("combine_args", spec.input_schema()["properties"])

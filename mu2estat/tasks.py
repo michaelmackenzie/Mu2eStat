@@ -91,6 +91,7 @@ class TaskSpec:
     params: tuple = ()
     metrics: tuple = ()             # metadata keys (flat) the task produces
     needs_model: bool = True
+    uses_combine: bool = True       # False: no Combine call, so no extra_args/combine_args (compare_models)
 
     def param(self, name):
         return next((p for p in self.params if p.name == name), None)
@@ -209,7 +210,7 @@ TASKS = {t.name: t for t in (
               _p("max_listed", "differences listed per section in compare.json", "int", 8, minimum=0)),
              ("identical", "n_card_files_differing", "n_card_files_reordered", "n_rate_diffs", "max_rate_rel_diff", "n_fit_diffs",
               "n_shape_diffs", "max_shape_rel_diff", "n_param_diffs", "max_param_rel_diff", "max_dataset_rel_diff",
-              "max_pdf_rel_diff")),
+              "max_pdf_rel_diff"), uses_combine=False),
     TaskSpec("nuisance_comparison", "Expected limit with all nuisances profiled versus nuisances frozen (statistics only).",
              studies.nuisance_comparison,
              (_p("freeze", "what to freeze in the second fit", "text", "allConstrainedNuisances"), CL, R_MIN, R_MAX, SETP, EXTRA, TIMEOUT),
