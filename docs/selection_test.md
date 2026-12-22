@@ -31,6 +31,14 @@ the integral **including under/overflow** and the entries of `trk_<in_set>/p`; a
 tree is then not the input of the histograms). A tree without a `weight` branch is an error (no weight is ever
 substituted). An `out_set` that already exists in a file is an error unless `overwrite` is set.
 
+**Array branches.** Some branches hold several values per candidate (`std::vector<float>`: `trk_upstream_dts`,
+`trk_multitrk_dts`, `trk_crv_raw_dts`, `trk_crv_dts`, every partner within 1000 ns). RDataFrame reads them as `RVec`s, so a
+cut uses the ROOT::VecOps helpers (`Sum`, `Any`, `All`, `Max`, `Min`, `Mean` ... are accepted in the cut). A veto window
+"no entry in [40, 110]" is `Sum(trk_upstream_dts >= 40 && trk_upstream_dts <= 110) == 0`; `Any(...)` / `All(...)` also work.
+The array branches are kept in the re-filled tree, so refills can be chained. Histogram files made before the array branches
+existed do not have them (an unknown branch is an error; use the scalar nearest-partner branches there, which cannot express
+a window on every partner). The task `optimize_selection` writes its cuts in this form ([optimize.md](optimize.md)).
+
 ## Python
 
 ```python
