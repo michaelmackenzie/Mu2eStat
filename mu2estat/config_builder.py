@@ -39,7 +39,7 @@ GLOBAL_OVERRIDES = ("config", "hist_dir", "signal_scale", "livetime_scale", "mc_
 # per-process shape overrides: <head>.<channel>.<process> or <head>.<process> (every channel with that process); `binned` and
 # prior.<nuisance> are described in parse_overrides
 SHAPE_OVERRIDES = ("shape", "function", "order", "fit_range_lo", "fit_range_hi", "fit_range", "shape_hists", "shape_combine",
-                   "params", "binned", "rate_from", "rate_scale")
+                   "params", "binned", "rate_from", "rate_scale", "tail")
 COMBINES = ("sum", "unit", "weights")
 PRIORS = ("off", "constrained", "free")
 V2_TOP_KEYS = ("workspace", "groups", "card_comments", "figure_label", "scale_params")
@@ -289,7 +289,7 @@ def validate_config(cfg):
             seen = set()
             for j, p in enumerate(procs):
                 pp = f"{path}.processes[{j}]"
-                if not c.keys(p, pp, required=("sample",), optional=("name", "hist", "variations"), v2=("shape", "rate", "rate_fallback")):
+                if not c.keys(p, pp, required=("sample",), optional=("name", "hist", "variations"), v2=("shape", "rate", "rate_fallback", "tail")):
                     continue
                 if p["sample"] not in samples:
                     c.error(f"{pp}.sample", f"unknown sample {p['sample']!r} (defined: {', '.join(samples) or 'none'})")
@@ -307,6 +307,11 @@ def validate_config(cfg):
                     _check_rate(c, p["rate"], f"{pp}.rate")
                 if "rate_fallback" in p:
                     _check_rate_fallback(c, p["rate_fallback"], f"{pp}.rate_fallback")
+                if "tail" in p:
+                    _check_tail(c, p["tail"], f"{pp}.tail")
+                    if "rate" in p:
+                        c.error(pp, "'tail' replaces bins of the process histogram; it cannot be combined with 'rate' (the "
+                                "rate histogram is the control region's)")
                 if "rate" in p and "rate_fallback" in p:
                     c.error(pp, "give either 'rate' (always take the rate from other histograms) or 'rate_fallback' (only "
                             "if the process histogram has no events)")
@@ -657,6 +662,14 @@ def _check_window(c, w, path):
         c.error(path, "expected [lo, hi] with lo < hi")
 
 
+def _check_tail(c, t, path):
+    if c.keys(t, path, required=("start", "truth", "response", "rel_error")):
+        c.number(t["start"], f"{path}.start")
+        c.string(t["truth"], f"{path}.truth")
+        c.string(t["response"], f"{path}.response")
+        c.number(t["rel_error"], f"{path}.rel_error", positive=True)
+
+
 def _check_rate_fallback(c, r, path):
     if c.keys(r, path, required=("hists", "divide_by")):
         if not (isinstance(r["hists"], list) and r["hists"] and all(isinstance(x, str) and x for x in r["hists"])):
@@ -895,9 +908,14 @@ def parse_overrides(cfg, overrides):
             pn = p.get("name", p["sample"])
             if any((c["name"], pn) in d or (None, pn) in d for d in out["shape"].values()):
                 resolve_rate(p, out, c["name"], pn)
+                resolve_tail(p, out, c["name"], pn)
                 res = resolve_shape(p.get("shape"), out, c["name"], pn, window)
                 for sub, msg in shape_problems(res):
                     raise ConfigError(f"overrides of channel {c['name']!r} process {pn!r}: {sub}: {msg}")
+    for (ch, pn), on in out["shape"]["tail"].items():
+        if on and ch is None and not any("tail" in p for c in cfg["channels"] for p in c["processes"]
+                                         if p.get("name", p["sample"]) == pn):
+            raise ConfigError(f"override tail.{pn}=1: no channel has a 'tail' block for process {pn!r}")
     lo = out["poi_lo"] if out["poi_lo"] is not None else cfg.get("poi", {}).get("range", (0., 20.))[0]
     hi = out["poi_hi"] if out["poi_hi"] is not None else cfg.get("poi", {}).get("range", (0., 20.))[1]
     if lo >= hi and (out["poi_lo"] is not None or out["poi_hi"] is not None):
@@ -932,7 +950,7 @@ def _shape_override(head, value, key):
         if str(value) not in COMBINES[:2]:
             raise ConfigError(f"override {key}={value!r}: use sum or unit (weights are set in the config)")
         return str(value)
-    if head == "rate_from":
+    if head in ("rate_from", "tail"):
         return _boolean(value, key)
     if head == "rate_scale":
         return _number(value, key, positive=True)
@@ -1037,6 +1055,20 @@ def resolve_rate(process, ov, channel, name):
     if s is not _MISSING:
         r = {**{k: v for k, v in r.items() if k not in ("scale", "scale_from")}, "scale": s}
     return r
+
+
+def resolve_tail(process, ov, channel, name):
+    """The `tail` block of a process after the override `tail.<ch>.<p>=0/1` (0 switches it off, 1 requires it); None if the
+    process histogram is used as it is.
+    `tail.<p>=1` (all channels) requires a tail block in at least one channel."""
+    d = ov["shape"].get("tail", {})
+    on = d.get((channel, name), d.get((None, name), _MISSING))
+    t = process.get("tail")
+    if on is False:
+        return None
+    if t is None and on is True and (channel, name) in d:      # the <p>-only form skips the channels without a tail
+        raise ConfigError(f"override tail for channel {channel!r} process {name!r}: the process has no 'tail' block")
+    return t
 
 
 def load_config(config):
@@ -1203,6 +1235,11 @@ def describe_config(config):
                 knobs.append(_knob(f"shape_hists.{key}", "str", ",".join(sh["hists"]) if sh.get("hists") else None,
                                    "comma-separated histograms the shape comes from (summed; the rate stays the process "
                                    "histogram)", touches))
+                if "tail" in p:
+                    t = p["tail"]
+                    knobs.append(_knob(f"tail.{key}", "bool", True, f"the DIO-like tail above {t['start']:g} comes from the "
+                                       f"convolution of {t['truth']} with {t['response']} (0: the process histogram as it is)",
+                                       touches))
                 knobs.append(_knob(f"binned.{key}", "bool", sh.get("binned") if "binned" in sh else None,
                                    "a fitted shape is used binned (no MC bin fluctuations) or unbinned (PDF in the workspace)",
                                    touches))
@@ -1435,8 +1472,17 @@ def make_model(config, **overrides):
             pname = p.get("name", sname)
             hpath = p.get("hist", chc["hist"])
             nominal = summed(sname, lambda f: f.hist(hpath), hpath)
+            tail = resolve_tail(p, ov, chc["name"], pname)
+            tail_detail = None
+            if tail is not None:
+                nominal, tail_detail = _replace_tail(mc, f"channel '{chc['name']}' process '{pname}'", tail, nominal, win, obs,
+                                                     lambda hp, sname=sname: summed(sname, lambda f: f.hist(hp), hp))
             res = resolve_shape(p.get("shape"), ov, chc["name"], pname, (win["lo"], win["hi"]))
             where = f"channel '{chc['name']}' process '{pname}'"
+            if tail_detail and tail_detail["applied"] and "fit_range" in res and (
+                    res["fit_range"][0] < win["lo"] or res["fit_range"][1] > win["hi"]):
+                raise ConfigError(f"{where}: a fit range beyond the window needs the process without 'tail' (the tail "
+                                  "replacement covers the window only): set tail.<channel>.<process>=0")
             read = lambda paths, sname=sname: _sum([summed(sname, lambda f, pp=pp: f.hist(pp), pp) for pp in paths])  # noqa: E731
             rate_h, rate_value, rate_detail, rate_lnN = _rate_source(
                 mc, where, read, resolve_rate(p, ov, chc["name"], pname), p.get("rate_fallback"), nominal, win, obs)
@@ -1461,6 +1507,8 @@ def make_model(config, **overrides):
             raw_shape = [summed(sname, lambda f, hp=hp: f.hist(hp), hp) for hp in res["hists"]] if res.get("hists") else None
             shape, treatment = _make_shape(mc, where, res, rate_h, raw_shape, variations, win, obs, o.get("title"), rate_value)
             treatment["hist"] = hpath
+            if tail_detail is not None:
+                treatment["tail"] = tail_detail
             if rate_detail:
                 treatment["rate"] = rate_detail
             info["channels"][chc["name"]].setdefault("treatment", {})[pname] = treatment
@@ -1624,6 +1672,34 @@ def _rate_source(mc, where, read, rate, fallback, nominal, win, obs):
     c = v * (total / v.sum())
     err = c * rel * (c.sum() / np.sqrt((c * c).sum()))
     return mc.hist.make(edges, c, err ** 2, "rate"), None, detail, lnN
+
+
+def _replace_tail(mc, where, tail, nominal, win, obs, read):
+    """(histogram, detail) of a process whose bins above `tail.start` are the generated spectrum (`truth`) convolved with
+    the detector `response`, normalized to the process histogram's content above `start` (build_model.py's DIO tail). The
+    result has the channel binning. Not applied if the window ends at or below `start` (detail.applied false)."""
+    import numpy as np
+    from mu2ecombine.model import binning
+    edges = np.asarray(binning(obs), dtype=float)
+    detail = dict(start=tail["start"], truth=tail["truth"], response=tail["response"], rel_error=tail["rel_error"],
+                  applied=bool(win["hi"] > tail["start"]))
+    if not detail["applied"]:
+        return nominal, detail
+    h = _rebinned(mc, where, nominal, edges)
+    try:
+        reference = mc.convolved(read(tail["truth"]), read(tail["response"]), edges)
+        out = mc.replace_tail(h, tail["start"], reference, rel_error=tail["rel_error"])
+    except (mc.InputError, mc.hist.HistError, ValueError) as e:
+        raise ConfigError(f"{where}: tail: {e}") from None
+    # keep the histogram's full range (the overview figure) if it has the channel's binning; else the window only
+    e, v, var = mc.hist.arrays(nominal)
+    eo, vo, varo = mc.hist.arrays(out)
+    i = int(np.searchsorted(e, eo[0] - 1e-9))
+    if i + len(vo) <= len(v) and np.allclose(e[i:i + len(vo) + 1], eo, rtol=0, atol=1e-9):
+        v, var = v.copy(), var.copy()
+        v[i:i + len(vo)], var[i:i + len(vo)] = vo, varo
+        out = mc.hist.make(e, v, var, nominal.GetName())
+    return out, detail
 
 
 def _rebinned(mc, where, h, edges):

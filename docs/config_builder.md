@@ -138,9 +138,19 @@ A low-rate process in the signal region with a high-rate control region can take
 the summed integral of `hists` divided by `x` (the cosmic CRV-tagged/vetoed ratio of the Run 1A analysis); a template is then
 built as a `uniform` shape with that rate. With events in the window nothing changes.
 
+**`tail`** `{"start": 102, "truth": "trk_10/MC_GenE", "response": "trk_10/dP", "rel_error": 0.2}` (build_model.py's DIO tail): the
+process histogram's bins above `start` are replaced by the `truth` spectrum convolved with the `response` (x_reco - x_true),
+normalized to the process histogram's content above `start` (so the window yield is unchanged); the replaced bins get an MC
+uncertainty of `rel_error` x content, and the bins below `start` are untouched. All four keys are required. Only the process
+histogram (rate histogram, and the shape if `shape.hists` is not given) carries the tail; histograms listed in `shape.hists`
+are used as they are. Not applied if the channel window ends at or below `start` (recorded as `applied: false`). A fit range
+beyond the window is an error with a tail (the replacement covers the window only), and `tail` cannot be combined with `rate`.
+Override `tail.<channel>.<process>=0` uses the process histogram unchanged, `=1` requires the block (also `tail.<process>`).
+The treatment records `tail: {start, truth, response, rel_error, applied}`.
+
 Overrides: `shape.<channel>.<process>` (model), `function.`, `order.`, `fit_range_lo.`, `fit_range_hi.`, `shape_hists.`
 (comma-separated paths), `shape_combine.` (`sum`/`unit`), `params.` (`name=init,lo,hi;name=value`), `binned.`,
-`rate_from.<channel>.<process>=0/1` (switch the `rate` block off/on) and `rate_scale.` (the explicit `scale`); each also in a
+`rate_from.<channel>.<process>=0/1` (switch the `rate` block off/on), `rate_scale.` (the explicit `scale`) and `tail.<channel>.<process>=0/1`; each also in a
 `<head>.<process>` form for all channels, `binned` and `prior.<nuisance>` globally. All are checked without ROOT files
 (function and parameter names, ranges, combination rules) and listed by `describe-config`.
 
@@ -164,7 +174,7 @@ when figures are on.
 | `window_lo`, `window_hi`, `bin_width` | window of every channel except `"fixed_window": true` ones; `window_lo.<channel>` etc. always applies to that channel |
 | `signal_scale` | multiplies the signal samples |
 | `livetime_scale` | multiplies every livetime-normalized sample (not the `ngen` ones, signal included) |
-| `shape.<ch>.<p>`, `function.`, `order.`, `fit_range_lo.`/`fit_range_hi.`, `shape_hists.`, `shape_combine.`, `params.`, `binned`, `rate_from.`, `rate_scale.`, `prior.<nuisance>` | **/2** the shape and rate treatments of a process; see "Shapes and rates per process" |
+| `shape.<ch>.<p>`, `function.`, `order.`, `fit_range_lo.`/`fit_range_hi.`, `shape_hists.`, `shape_combine.`, `params.`, `binned`, `rate_from.`, `rate_scale.`, `tail.`, `prior.<nuisance>` | **/2** the shape and rate treatments of a process; see "Shapes and rates per process" |
 | `hist_dir`, `mc_stats=0/1` | as in the config |
 | `plots=0/1` | the model figures (default 1); see "Figures" |
 | `hist_files` (or the name in `inputs_param`), `inputs_param`, `allow_unused_inputs=0/1` | the step's input files (comma-separated), their parameter name, and the unused-inputs switch; see below |
