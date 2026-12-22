@@ -1755,6 +1755,114 @@ def sample_parts(cfg, ov, hist_dir=""):
     return enabled, parts, details
 
 
+_HIST_DIR_RE = re.compile(r"(trk|trs|sys|evt|crv)_\d+")
+_HIST_PATH_RE = re.compile(r"(?:trk|trs|sys|evt|crv)_\d+/\S+")
+_FREE_TEXT_KEYS = {"description", "card_comments", "figure_label", "fit_range_note", "title", "comment", "comments", "note"}
+
+
+def _hist_dir_of(path, where):
+    """The Ana/Hist directory of a histogram path ('trk_75/obs' -> 'trk_75'); anything else is an error."""
+    head = path.split("/", 1)[0] if "/" in path and not path.startswith("/") else None
+    if head is None or not _HIST_DIR_RE.fullmatch(head):
+        raise ConfigError(f"{where}: cannot tell which histogram directory of the file '{path}' is in (expected "
+                          "'<trk|trs|sys|evt|crv>_<set>/<name>' relative to Ana/Hist)")
+    return head
+
+
+def _path_strings(x, key=None):
+    if isinstance(x, str):
+        if key not in _FREE_TEXT_KEYS and _HIST_PATH_RE.fullmatch(x):
+            yield x
+    elif isinstance(x, dict):
+        for k, v in x.items():
+            yield from _path_strings(v, k)
+    elif isinstance(x, list):
+        for v in x:
+            yield from _path_strings(v, key)
+
+
+def config_hist_dirs(cfg, overrides=None):
+    """{sample name: sorted Ana/Hist directories} that building the model of `cfg` (a loaded config) reads from that
+    sample's files: the histogram path of every process (and its shape `hists`, `tail` truth/response, `rate` sources,
+    `rate_fallback`, variations: `up`/`down` paths and `sys_<set>` of the Mu2eEvtAna systematics) after the `overrides`
+    (flat key -> value as for `build`), and the histogram of a data channel fed from a sample. Samples that are disabled
+    by the config or the overrides are left out; the others appear even if they read nothing.
+    Raises ConfigError for a reference whose directory cannot be derived (a path that does not start with
+    '<trk|trs|sys|evt|crv>_<set>/') and for a histogram path anywhere in the config that this function did not account
+    for (so a new schema key cannot silently lose its directory)."""
+    ov = parse_overrides(cfg, dict(overrides or {}))
+    enabled = {s["name"]: ov["enable"].get(s["name"], s.get("enabled", True)) for s in cfg["samples"]}
+    found = {s["name"]: set() for s in cfg["samples"]}
+    seen = set()          # every path of every sample (enabled or not): the completeness check below
+
+    def add(sample, path, where):
+        seen.add(path)
+        found[sample].add(_hist_dir_of(path, where))
+
+    for chc in cfg["channels"]:
+        cname = chc["name"]
+        o = chc["observable"]
+        seen.add(chc["hist"])
+        if "hist" in (chc.get("data") or {}):
+            seen.add(chc["data"]["hist"])
+        dspec = resolve_data(chc, ov)
+        if dspec.get("source") == "sample":
+            hp = dspec.get("hist", chc["hist"]).replace("{channel}", cname)
+            add(dspec["sample"], hp, f"channel '{cname}' data")
+        for p in chc["processes"]:
+            sname, pname = p["sample"], p.get("name", p["sample"])
+            where = f"channel '{cname}' process '{pname}'"
+            add(sname, p.get("hist", chc["hist"]), where)
+            tail = resolve_tail(p, ov, cname, pname)
+            if tail is not None:
+                for k in ("truth", "response"):
+                    add(sname, tail[k], f"{where} tail.{k}")
+            for h in resolve_shape(p.get("shape"), ov, cname, pname, (o["lo"], o["hi"])).get("hists") or []:
+                add(sname, h, f"{where} shape.hists")
+            rate = resolve_rate(p, ov, cname, pname)
+            if rate is not None:
+                for h in rate["from"]:
+                    add(sname, h, f"{where} rate.from")
+                sf = rate.get("scale_from")
+                if sf:
+                    for k in ("numerator", "denominator"):
+                        add(sname, sf[k], f"{where} rate.scale_from.{k}")
+            for h in (p.get("rate_fallback") or {}).get("hists", []):
+                add(sname, h, f"{where} rate_fallback")
+            for v in p.get("variations", []):
+                if ov["prior"].get(v["name"]) == "off":
+                    continue
+                if "systematic" in v:
+                    for s_ in (v["sets"] if "sets" in v else [v["set"]]):
+                        found[sname].add(f"sys_{s_}")
+                else:
+                    for k in ("up", "down"):
+                        add(sname, v[k], f"{where} variation '{v['name']}' {k}")
+    # completeness: a hist path anywhere else in the config would be missed by the walk above. Paths of switched-off
+    # blocks (tail=0, prior off, ...) are not collected but are known: they only need to be paths of this config's blocks
+    for path in _path_strings(cfg):
+        if path not in seen and not _in_known_block(cfg, path):
+            raise ConfigError(f"the config has the histogram path '{path}' in a place whose use of a histogram directory is "
+                              "unknown to config_hist_dirs: refusing to guess which directories a minimal file needs "
+                              "(add the key to config_hist_dirs, or keep='all')")
+    return {n: sorted(d) for n, d in found.items() if enabled[n]}
+
+
+def _in_known_block(cfg, path):
+    """True if `path` is in a block that config_hist_dirs interprets (and may have switched off by an override)."""
+    for chc in cfg["channels"]:
+        for p in chc["processes"]:
+            blocks = [(p.get("tail") or {}).get(k) for k in ("truth", "response")]
+            blocks += list((p.get("shape") or {}).get("hists", []))
+            r = p.get("rate") or {}
+            blocks += list(r.get("from", [])) + [(r.get("scale_from") or {}).get(k) for k in ("numerator", "denominator")]
+            blocks += list((p.get("rate_fallback") or {}).get("hists", []))
+            blocks += [v.get(k) for v in p.get("variations", []) for k in ("up", "down")]
+            if path in blocks:
+                return True
+    return False
+
+
 def _make_model(cfg, ov, overrides, envelope=True, read_data=True, toys=None):
     """make_model for a loaded config and parsed overrides. envelope=False leaves out the envelope processes and
     read_data=False the data of every channel (the pass that draws the toy data)."""

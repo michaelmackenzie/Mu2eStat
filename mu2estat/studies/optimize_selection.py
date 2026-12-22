@@ -10,7 +10,7 @@ import re
 
 from .. import runner
 from ._common import StudyError, result, study
-from .selection_test import selection_test as selection_test_study
+from .selection_test import check_candidates
 
 
 def _list(text, what, n=None):
@@ -71,7 +71,7 @@ def free_out_set(files, in_set, start=5000):
 def optimize_selection(model, workdir, variables="", in_set="", window="", observable="trk_p", fom="s_over_sqrt_b", step=0.01,
                        end_eff=0.3, n_random=5, n_grid=0, split=True, top_n=5, seeds="", samples="", flat_samples="",
                        flat_window="", sidebands="", sideband_extrap=None, overrides="", base_selections="", base_set="",
-                       first_id=9500, name_prefix="opt", check_top_n=0, check_out_set="", cl=0.90, data="asimov",
+                       first_id=9500, name_prefix="opt", check_top_n=0, check_out_set="", jobs=2, cl=0.90, data="asimov",
                        mask_channels="", extra_args="", timeout=300):
     """Optimize cuts on the per-event trees of the sample files of a config, ranked by a figure of merit.
 
@@ -83,7 +83,8 @@ def optimize_selection(model, workdir, variables="", in_set="", window="", obser
     Writes candidates.json (cuts, FoMs on both halves and all events, yields per sample, C++ cut strings) and
     selections.json (a `mu2eevtana.selections/1` file, one set per candidate with ids from `first_id`, validated by
     Mu2eEvtAna's loader; `base_selections`/`base_set` prepend the cuts of an existing JSON set). With `check_top_n` > 0 the
-    best candidates also go through `selection_test` (refill, model, limits): `limit_exp_0_c<rank>`."""
+    best candidates also go through `selection_test` (refill, model, limits): `limit_exp_0_c<rank>`. The checks refill
+    the files for all candidates in one pass (minimal output files) and run the models and limits `jobs` at a time."""
     from .. import optimize as op
 
     top_n = max(int(top_n), int(check_top_n), 1)
@@ -130,11 +131,13 @@ def optimize_selection(model, workdir, variables="", in_set="", window="", obser
         parts = op._norm_parts(model, ov, _names(samples) or None)[0]
         paths = [p for plist in parts.values() for p, _ in plist]
         out_set = check_out_set or free_out_set(paths, ds.info["set"])
-        for c in cands[:int(check_top_n)]:
-            wd = os.path.join(workdir, f"check_c{c['rank']}")
-            r = selection_test_study(model, wd, in_set=ds.info["set"], out_set=out_set, cut=c["cpp"], overrides=overrides,
-                                     cl=cl, data=data, mask_channels=mask_channels, extra_args=extra_args, timeout=timeout,
-                                     overwrite=False)
+        checked = cands[:int(check_top_n)]
+        wds = [os.path.join(workdir, f"check_c{c['rank']}") for c in checked]
+        # one refill pass for all the candidates (one event loop per file), minimal output files, models and limits in parallel
+        results = check_candidates(model, [dict(workdir=wd, cut=c["cpp"]) for wd, c in zip(wds, checked)],
+                                   in_set=ds.info["set"], out_set=out_set, overrides=overrides, jobs=jobs, cl=cl, data=data,
+                                   mask_channels=mask_channels, extra_args=extra_args, timeout=timeout)
+        for c, wd, r in zip(checked, wds, results):
             c["check"] = dict(status=r["status"], message=r["message"], workdir=wd)
             if r["status"] == "success":
                 for key in ("limit_exp_m1", "limit_exp_0", "limit_exp_p1"):

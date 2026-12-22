@@ -59,6 +59,7 @@ TRACK_HIST_BRANCHES = {h: ((e,) if isinstance(e, str) else tuple(e), c) for h, (
 # The TSDA histograms are only filled for tracks that intersect the TSDA plane (no intersection: dt = -1e4)
 CONDITIONS = {"TSDA": "trk_tsda_dt > -9999.f"}
 
+KEEP_MODES = ("all", "minimal")
 _WEIGHT = "weight"
 _ALLOWED_NAMES = {"abs", "fabs", "sqrt", "log", "log10", "exp", "pow", "min", "max", "sin", "cos", "tan", "atan", "atan2",
                   "floor", "ceil", "isnan", "isinf", "std", "true", "false", "float", "double", "int", "long", "unsigned",
@@ -184,8 +185,9 @@ def _check_file(ROOT, path, specs, overwrite, copy_variations):
             if bad:
                 raise RefillError(f"{path}: unknown branch name(s) {bad} in the cut {s['cut']!r} for trs_{i}/tree; "
                                   f"the branches are: {', '.join(branches)}")
-            info[o] = dict(branches=branches, entries=int(tree.GetEntries()),
-                           has_sys=_subdir(hist, f"sys_{i}") is not None)
+            info[(i, o)] = dict(branches=branches, entries=int(tree.GetEntries()),
+                                has_sys=_subdir(hist, f"sys_{i}") is not None)
+        info["_hist_dirs"] = sorted({k.GetName() for k in hist.GetListOfKeys()})
         return info
     finally:
         f.Close()
@@ -199,32 +201,36 @@ def _fill_template(ROOT, tmpl, name_title_set):
     return h
 
 
-def _refill_one(ROOT, np, src, spec, treefile):
-    """Compute the refill of one spec from the file `src`; returns (hists {name: TH1}, selected tree temp file, report)."""
-    i, o, cut = spec["in_set"], spec["out_set"], spec["cut"]
-    treepath = f"Ana/Hist/trs_{i}/tree"
-    df = ROOT.RDataFrame(treepath, src)
-    branches = [str(c) for c in df.GetColumnNames()]
-    ok, missing = refillable(branches)
-    # histogram templates of the input set
+def _read_templates(ROOT, src, in_set):
+    """{name: TH1} of `trk_<in_set>` in `src` (detached from the file)."""
     f = ROOT.TFile.Open(src)
-    d = f.Get(f"Ana/Hist/trk_{i}")
+    d = f.Get(f"Ana/Hist/trk_{in_set}")
     templates = {}
     for k in d.GetListOfKeys():
         obj = k.ReadObj()
         if obj.InheritsFrom("TH1"):
             obj.SetDirectory(0)
             templates[k.GetName()] = obj
-    ref = templates.get("p")
     f.Close()
+    return templates
+
+
+def _refill_group(ROOT, np, src, in_set, items):
+    """Compute the refills of all `items` [(key, spec, treefile)] that cut the tree of `in_set` of the file `src` in ONE
+    event loop (one RDataFrame: every cut is a column, every selected tree a lazy Snapshot, the histogram inputs one
+    AsNumpy). Returns {key: (hists {name: TH1}, report)}. The result for an item does not depend on the other items."""
+    i = in_set
+    treepath = f"Ana/Hist/trs_{i}/tree"
+    df = ROOT.RDataFrame(treepath, src)
+    branches = [str(c) for c in df.GetColumnNames()]
+    ok, missing = refillable(branches)
+    templates = _read_templates(ROOT, src, i)
+    ref = templates.get("p")
     todo = {h: TRACK_HIST_BRANCHES[h] for h in ok if h in templates}
     not_refilled = {h: ("no tree branch" if h not in TRACK_HIST_BRANCHES else "branch missing: " + ", ".join(missing[h]))
                     for h in templates if h not in todo}
 
-    base = df.Define("_rf_pass", f"(bool)({cut})")
-    sel = base.Filter("_rf_pass", "cut")
-    cols, exprs = {}, {}
-    n = 0
+    exprs, n = {}, 0
 
     def col(expr):
         nonlocal n
@@ -235,40 +241,36 @@ def _refill_one(ROOT, np, src, spec, treefile):
             n += 1
         return exprs[expr]
 
-    for h, (hexprs, cond) in todo.items():
-        cols[h] = ([col(e) for e in hexprs], cond)
-    # conditions
+    cols = {h: ([col(e) for e in hexprs], cond) for h, (hexprs, cond) in todo.items()}
     cond_cols = {c: col(CONDITIONS[c]) for c in {c for _, c in cols.values() if c}}
-    node = base   # all entries (one event loop with the snapshot); the cut is applied below with the _rf_pass mask
+    tot_entries = df.Count()                       # booked before the loop: they run in it
+    tot_sumw = df.Sum(_WEIGHT)
+    node = df                                       # all entries (one event loop with the snapshots)
     for e, name in exprs.items():
         node = node.Define(name, e)
-    # columns to read
-    names = {_WEIGHT, "_rf_pass"} | set(cond_cols.values())
+    for key, spec, _ in items:
+        node = node.Define(f"_rf_pass_{key}", f"(bool)({spec['cut']})")
+    names = {_WEIGHT} | set(cond_cols.values()) | {f"_rf_pass_{key}" for key, _, _ in items}
     for c, _ in cols.values():
         names |= set(c)
-    names = sorted(names)
-    # the selected tree is written in the same event loop (lazy snapshot, executed by AsNumpy)
     cols_v = ROOT.std.vector("string")()
     for b in branches:
         cols_v.push_back(b)
     opts = ROOT.RDF.RSnapshotOptions()
     opts.fMode = "RECREATE"
     opts.fLazy = True
-    snap = sel.Snapshot("tree", treefile, cols_v, opts)
-    arrays = node.AsNumpy(names)
-    snap.GetValue()
-    passed = arrays["_rf_pass"].astype(bool)
-    n_sel = int(passed.sum())
-    w_all = arrays[_WEIGHT].astype(np.float64)
-    w = w_all[passed]
-    tot_entries = df.Count()
-    tot_sumw = df.Sum(_WEIGHT)
+    snaps = [node.Filter(f"_rf_pass_{key}", "cut").Snapshot("tree", treefile, cols_v, opts) for key, _, treefile in items]
+    arrays = node.AsNumpy(sorted(names))
+    for snap in snaps:
+        snap.GetValue()
     total_entries, total_sumw = int(tot_entries.GetValue()), float(tot_sumw.GetValue())
+    w_all = arrays[_WEIGHT].astype(np.float64)
+
     def fill(h, c, cond, sel_mask):
         mask = sel_mask & arrays[cond_cols[cond]].astype(bool) if cond else sel_mask
         xs = [np.ascontiguousarray(arrays[x].astype(np.float64)[mask]) for x in c]
         ww = np.ascontiguousarray(w_all[mask])
-        hist = _fill_template(ROOT, templates[h], (i, o))
+        hist = _fill_template(ROOT, templates[h], (i, cur_out[0]))
         if len(ww):
             if len(xs) == 1:
                 hist.FillN(len(ww), xs[0], ww)
@@ -279,123 +281,298 @@ def _refill_one(ROOT, np, src, spec, treefile):
     def contents(hh):
         return np.array([hh.GetBinContent(b) for b in range(hh.GetNcells())])
 
-    hists = {}
-    unverified = []
-    for h, (c, cond) in cols.items():
+    cur_out = [None]
+    verified = {}                                   # VERIFY_HISTS: does filling the whole tree reproduce the input? (cut-independent)
+    for h in cols:
         if h in VERIFY_HISTS:
-            full, orig = contents(fill(h, c, cond, np.ones_like(passed))), contents(templates[h])
-            if not np.allclose(full, orig, rtol=1e-6, atol=1e-12):
-                not_refilled[h] = "the input histogram is not filled from this branch (older Mu2eEvtAna version)"
+            c, cond = cols[h]
+            cur_out[0] = in_set
+            full = contents(fill(h, c, cond, np.ones(len(w_all), dtype=bool)))
+            verified[h] = bool(np.allclose(full, contents(templates[h]), rtol=1e-6, atol=1e-12))
+    out = {}
+    for key, spec, _ in items:
+        o, cut = spec["out_set"], spec["cut"]
+        cur_out[0] = o
+        passed = arrays[f"_rf_pass_{key}"].astype(bool)
+        w = w_all[passed]
+        nr = dict(not_refilled)
+        hists, unverified = {}, []
+        for h, (c, cond) in cols.items():
+            if h in VERIFY_HISTS and not verified[h]:
+                nr[h] = "the input histogram is not filled from this branch (older Mu2eEvtAna version)"
                 unverified.append(h)
                 continue
-        hists[h] = fill(h, c, cond, passed)
-    rep = dict(in_set=i, out_set=o, cut=cut, entries_in=total_entries, entries_out=int(n_sel), sumw_in=total_sumw,
-               sumw_out=float(w.sum()), refilled=sorted(hists), not_refilled=not_refilled, warnings=[])
-    if unverified:
-        rep["warnings"].append(f"not re-filled: {', '.join(unverified)}: the input trk_{i} histograms were not filled from the "
-                               "tree branch (made with an older Mu2eEvtAna version)")
-    if ref is not None:
-        flow = ref.Integral(0, ref.GetNbinsX() + 1)
-        rep["sanity"] = dict(p_entries=float(ref.GetEntries()), p_integral_with_flow=float(flow),
-                             tree_entries=total_entries, tree_sumw=total_sumw,
-                             ok=bool(abs(ref.GetEntries() - total_entries) < 0.5
-                                     and abs(flow - total_sumw) <= 1e-5 * max(abs(flow), abs(total_sumw), 1e-30)))
-        if not rep["sanity"]["ok"]:
-            rep["warnings"].append(
-                f"trs_{i}/tree (entries {total_entries}, sum of weights {total_sumw:.8g}) does not match trk_{i}/p "
-                f"(entries {ref.GetEntries():.0f}, integral with under/overflow {flow:.8g}): the tree is not the "
-                "histogram's input, a re-fill would not reproduce the set")
-    else:
-        rep["warnings"].append(f"trk_{i}/p not found: the tree could not be checked against the histograms")
-    return hists, rep
+            hists[h] = fill(h, c, cond, passed)
+        rep = dict(in_set=i, out_set=o, cut=cut, entries_in=total_entries, entries_out=int(passed.sum()), sumw_in=total_sumw,
+                   sumw_out=float(w.sum()), refilled=sorted(hists), not_refilled=nr, warnings=[])
+        if unverified:
+            rep["warnings"].append(f"not re-filled: {', '.join(unverified)}: the input trk_{i} histograms were not filled from the "
+                                   "tree branch (made with an older Mu2eEvtAna version)")
+        if ref is not None:
+            flow = ref.Integral(0, ref.GetNbinsX() + 1)
+            rep["sanity"] = dict(p_entries=float(ref.GetEntries()), p_integral_with_flow=float(flow),
+                                 tree_entries=total_entries, tree_sumw=total_sumw,
+                                 ok=bool(abs(ref.GetEntries() - total_entries) < 0.5
+                                         and abs(flow - total_sumw) <= 1e-5 * max(abs(flow), abs(total_sumw), 1e-30)))
+            if not rep["sanity"]["ok"]:
+                rep["warnings"].append(
+                    f"trs_{i}/tree (entries {total_entries}, sum of weights {total_sumw:.8g}) does not match trk_{i}/p "
+                    f"(entries {ref.GetEntries():.0f}, integral with under/overflow {flow:.8g}): the tree is not the "
+                    "histogram's input, a re-fill would not reproduce the set")
+        else:
+            rep["warnings"].append(f"trk_{i}/p not found: the tree could not be checked against the histograms")
+        out[key] = (hists, rep)
+    return out
 
 
-def refill_file(src, dst, specs, overwrite=False, copy_variations=False):
-    """Refill one file: write `dst` (a copy of `src` plus the new sets). Returns the report dict. Raises RefillError."""
+def _refill_one(ROOT, np, src, spec, treefile):
+    """Compute the refill of one spec from the file `src`; returns (hists {name: TH1}, report)."""
+    return _refill_group(ROOT, np, src, spec["in_set"], [("0", spec, treefile)])["0"]
+
+
+_HIST_KINDS = ("trk", "trs", "sys", "evt", "crv")
+
+
+def _normalize_keep(keep, keep_sets):
+    if keep not in KEEP_MODES:
+        raise RefillError(f"keep must be one of {KEEP_MODES}, got {keep!r}")
+    if keep_sets and keep != "minimal":
+        raise RefillError("keep_sets only applies to keep='minimal' (keep='all' copies every directory)")
+    return keep
+
+
+def _keep_list(keep_sets, src):
+    """The keep_sets entries for the file `src`: a list for every file, or a dict {input file: list}."""
+    if not keep_sets:
+        return []
+    if isinstance(keep_sets, dict):
+        return [str(x).strip() for x in keep_sets.get(src, [])]
+    if isinstance(keep_sets, str):
+        keep_sets = [x for x in keep_sets.replace(";", ",").split(",")]
+    return [str(x).strip() for x in keep_sets if str(x).strip()]
+
+
+def kept_hist_dirs(keep_sets, hist_dirs, out_dirs=(), where=""):
+    """The Ana/Hist directories of a file (`hist_dirs`: all its directory names) that a minimal copy keeps: an entry that
+    is a set id keeps every `<kind>_<id>` that exists (trk, trs, sys, evt, crv; at least one must exist), a name keeps that
+    directory (it must exist). Directories the refill creates (`out_dirs`) are never copied from the input (entries naming
+    them are ignored). Sorted list;
+    an entry that matches nothing is a RefillError."""
+    names, keep, out_dirs = set(hist_dirs), set(), set(out_dirs)
+    for e in keep_sets:
+        if e in out_dirs or (e.isdigit() and any(d.endswith(f"_{e}") for d in out_dirs)):
+            continue                                        # made by the refill, not copied
+        if re.fullmatch(r"\d+", e):
+            found = {f"{k}_{e}" for k in _HIST_KINDS} & names
+        else:
+            found = {e} & names
+        if not found:
+            raise RefillError(f"{where}: keep_sets entry {e!r} matches no histogram directory of the file")
+        keep |= found
+    return sorted(keep - set(out_dirs))
+
+
+def _copy_dir_contents(src_dir, dst_dir):
+    """Copy every object of a TDirectory (highest cycle of each key) into `dst_dir`; trees with CloneTree, sub-directories
+    recursively, everything else as it is."""
+    for name in dict.fromkeys(k.GetName() for k in src_dir.GetListOfKeys()):
+        obj = src_dir.Get(name)
+        if obj.InheritsFrom("TDirectory"):
+            _copy_dir_contents(obj, dst_dir.mkdir(name))
+        elif obj.InheritsFrom("TTree"):
+            dst_dir.cd()
+            obj.CloneTree(-1, "fast").Write()
+        else:
+            dst_dir.WriteTObject(obj, name)
+
+
+def _add_sets(ROOT, src, srchist, hist, ana, staged, info, copy_variations, results):
+    """Write the new sets of `staged` [(spec, hists, treefile, rep)] into the output directories `hist` (Ana/Hist) and
+    `ana`; `srchist` is the Ana/Hist directory the sys_<in_set> variations are read from."""
+    for s, hists, tmp, rep in staged:
+        i, o = s["in_set"], s["out_set"]
+        for name in (f"trk_{o}", f"trs_{o}", f"sys_{o}"):
+            if hist.GetListOfKeys().FindObject(name):
+                hist.Delete(f"{name};*")
+        hist.mkdir(f"trk_{o}")
+        hist.cd(f"trk_{o}")
+        for h in hists.values():
+            h.SetDirectory(ROOT.gDirectory)
+            h.Write()
+        tdir = hist.mkdir(f"trs_{o}")
+        tf = ROOT.TFile.Open(tmp)
+        tr = tf.Get("tree")
+        if not tr:
+            raise RefillError(f"{src}: the selected tree of set {o} was not written")
+        tdir.cd()                           # the clone is attached to the current directory
+        new = tr.CloneTree(-1)
+        new.Write()
+        tf.Close()
+        if info[(i, o)]["has_sys"] and copy_variations:
+            sysd = srchist.Get(f"sys_{i}")
+            hist.mkdir(f"sys_{o}")
+            hist.cd(f"sys_{o}")
+            for k in sysd.GetListOfKeys():
+                obj = k.ReadObj()
+                if obj.InheritsFrom("TH1"):
+                    obj.Write()
+            rep["warnings"].append(f"sys_{o} is a copy of sys_{i}: the variations are those of the original selection, "
+                                   "not re-filled with the cut")
+            rep["variations_copied"] = True
+        ana.cd()
+        ROOT.TNamed(f"refill_{o}", json.dumps(dict(in_set=i, out_set=o, cut=s["cut"], source=os.path.basename(src),
+                                                   source_path=os.path.abspath(src)))).Write()
+        results.append(rep)
+
+
+def _write_output(ROOT, src, dst, job, staged, info):
+    """Write the output file `dst` of one job (`keep` all: a copy of `src` plus the new sets; minimal: only the kept
+    objects plus the new sets). Returns the per-set reports."""
+    results = []
+    part = dst + ".part"
+    try:
+        if job["keep"] == "all":
+            shutil.copyfile(src, part)
+            out = ROOT.TFile.Open(part, "UPDATE")
+            _add_sets(ROOT, src, out.Get("Ana/Hist"), out.Get("Ana/Hist"), out.Get("Ana"), staged, info,
+                      job["copy_variations"], results)
+            out.Write("", ROOT.TObject.kOverwrite)
+            out.Close()
+        else:
+            sf = ROOT.TFile.Open(src)
+            out = ROOT.TFile.Open(part, "RECREATE")
+            out.SetCompressionSettings(sf.GetCompressionSettings())
+            ana = out.mkdir("Ana")
+            hist = ana.mkdir("Hist")
+            data = sf.Get("Ana/data")
+            if data:
+                _copy_dir_contents(data, ana.mkdir("data"))
+            ana.cd()
+            for name in ["sets", "selection_config"] + [f"refill_{d.split('_', 1)[1]}" for d in job["kept"]]:
+                obj = sf.Get(f"Ana/{name}")
+                if obj and obj.InheritsFrom("TNamed"):
+                    ana.WriteTObject(obj, name)
+            srchist = sf.Get("Ana/Hist")
+            for d in job["kept"]:
+                _copy_dir_contents(srchist.Get(d), hist.mkdir(d))
+            _add_sets(ROOT, src, srchist, hist, ana, staged, info, job["copy_variations"], results)
+            out.Write()
+            out.Close()
+            sf.Close()
+        os.replace(part, dst)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
+    return results
+
+
+def _process_file(ROOT, np, src, jobs, info):
+    """Refill `src` for every job [{dst, specs, copy_variations, keep, kept}] with ONE event loop per input tree: the specs
+    of all jobs are computed together (`_refill_group`), then each job's output is written. Returns one file report per job."""
+    for job in jobs:
+        os.makedirs(os.path.dirname(os.path.abspath(job["dst"])), exist_ok=True)
+    tmpdir = tempfile.mkdtemp(prefix="refill_", dir=os.path.dirname(os.path.abspath(jobs[0]["dst"])))
+    try:
+        by_in = {}
+        for ji, job in enumerate(jobs):
+            for si, s in enumerate(job["specs"]):
+                by_in.setdefault(s["in_set"], []).append((f"{ji}_{si}", s, os.path.join(tmpdir, f"tree_{ji}_{si}.root")))
+        computed, trees = {}, {}
+        for i, items in by_in.items():
+            computed.update(_refill_group(ROOT, np, src, i, items))
+            trees.update({key: tmp for key, _, tmp in items})
+        reports = []
+        for ji, job in enumerate(jobs):
+            staged = [(s, *computed[f"{ji}_{si}"][:1], trees[f"{ji}_{si}"], computed[f"{ji}_{si}"][1])
+                      for si, s in enumerate(job["specs"])]
+            sets = _write_output(ROOT, src, job["dst"], job, staged, info)
+            rep = dict(source=src, output=job["dst"], sets=sets, keep=job["keep"], bytes=os.path.getsize(job["dst"]))
+            if job["keep"] == "minimal":
+                rep["kept_dirs"] = list(job["kept"])
+            reports.append(rep)
+        return reports
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def refill_file(src, dst, specs, overwrite=False, copy_variations=False, keep="all", keep_sets=None):
+    """Refill one file: write `dst` (`keep='all'`: a copy of `src` plus the new sets; 'minimal': see `refill`). Returns the
+    report dict. Raises RefillError."""
     import numpy as np
     ROOT = _root()
     specs = _normalize_specs(specs)
+    keep = _normalize_keep(keep, keep_sets)
     if os.path.realpath(src) == os.path.realpath(dst):
         raise RefillError(f"the output file {dst} is the input file")
     if os.path.exists(dst) and not overwrite:
         raise RefillError(f"output file {dst} already exists (overwrite=True to replace it)")
     info = _check_file(ROOT, src, specs, overwrite, copy_variations)
-    os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
-    results, tmpdir = [], tempfile.mkdtemp(prefix="refill_", dir=os.path.dirname(os.path.abspath(dst)))
-    try:
-        staged = []
-        for s in specs:
-            tmp = os.path.join(tmpdir, f"tree_{s['out_set']}.root")
-            hists, rep = _refill_one(ROOT, np, src, s, tmp)
-            staged.append((s, hists, tmp, rep))
-        part = dst + ".part"
-        shutil.copyfile(src, part)
-        out = ROOT.TFile.Open(part, "UPDATE")
-        hist = out.Get("Ana/Hist")
-        ana = out.Get("Ana")
-        for s, hists, tmp, rep in staged:
-            i, o = s["in_set"], s["out_set"]
-            for name in (f"trk_{o}", f"trs_{o}", f"sys_{o}"):
-                if hist.GetListOfKeys().FindObject(name):
-                    hist.Delete(f"{name};*")
-            hist.mkdir(f"trk_{o}")
-            hist.cd(f"trk_{o}")
-            for h in hists.values():
-                h.SetDirectory(ROOT.gDirectory)
-                h.Write()
-            tdir = hist.mkdir(f"trs_{o}")
-            tf = ROOT.TFile.Open(tmp)
-            tr = tf.Get("tree")
-            if not tr:
-                raise RefillError(f"{src}: the selected tree of set {o} was not written")
-            tdir.cd()                           # the clone is attached to the current directory
-            new = tr.CloneTree(-1)
-            new.Write()
-            tf.Close()
-            if info[o]["has_sys"]:
-                if copy_variations:
-                    sysd = hist.Get(f"sys_{i}")
-                    hist.mkdir(f"sys_{o}")
-                    hist.cd(f"sys_{o}")
-                    for k in sysd.GetListOfKeys():
-                        obj = k.ReadObj()
-                        if obj.InheritsFrom("TH1"):
-                            obj.Write()
-                    rep["warnings"].append(f"sys_{o} is a copy of sys_{i}: the variations are those of the original selection, "
-                                           "not re-filled with the cut")
-                    rep["variations_copied"] = True
-            ana.cd()
-            ROOT.TNamed(f"refill_{o}", json.dumps(dict(in_set=i, out_set=o, cut=s["cut"], source=os.path.basename(src),
-                                                       source_path=os.path.abspath(src)))).Write()
-            results.append(rep)
-        out.Write("", ROOT.TObject.kOverwrite)
-        out.Close()
-        os.replace(part, dst)
-    finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
-        if os.path.exists(dst + ".part"):
-            os.remove(dst + ".part")
-    return dict(source=src, output=dst, sets=results)
+    job = dict(dst=dst, specs=specs, copy_variations=copy_variations, keep=keep,
+               kept=_kept_for(info, specs, keep, _keep_list(keep_sets, src), src))
+    return _process_file(ROOT, np, src, [job], info)[0]
 
 
-def refill(files, outdir, specs, base_dir=None, overwrite=False, copy_variations=False):
-    """Refill every file of `files` into `outdir` (see the module docstring). `specs` is a list of
-    {in_set, out_set, cut}; `base_dir` keeps the relative layout of the input files (else only the base name is used).
-    All files are checked (sets, trees, cut names) before any is written. Returns a list of per-file report dicts
-    (entries and weights before/after the cut, refilled and not re-fillable histograms, sanity check, warnings);
-    raises RefillError."""
-    specs = _normalize_specs(specs)
+def _kept_for(info, specs, keep, keep_list, src):
+    if keep != "minimal":
+        return []
+    return kept_hist_dirs(keep_list, info["_hist_dirs"], [f"{k}_{s['out_set']}" for s in specs for k in _HIST_KINDS], src)
+
+
+def refill_multi(files, plans, base_dir=None, overwrite=False):
+    """Several refills of the same files in one pass: `plans` is a list of {outdir, specs, [copy_variations], [keep],
+    [keep_sets]} (as the arguments of `refill`); every input file is read once, all the specs of all the plans are computed in
+    ONE event loop per input tree (JIT once, one read of the branches), and each plan gets its own output files
+    `<outdir>/<relative path>`. The result of a plan is identical to `refill(files, outdir, specs, ...)` alone.
+    Returns a list (one entry per plan) of the per-file reports. All inputs and outputs are checked before anything is
+    written; raises RefillError."""
     files = [os.path.abspath(f) for f in files]
     for f in files:
         if not os.path.isfile(f):
             raise RefillError(f"input file {f} does not exist")
-    paths = output_paths(files, outdir, base_dir)
+    plans = [dict(outdir=p["outdir"], specs=_normalize_specs(p["specs"]), copy_variations=bool(p.get("copy_variations", False)),
+                  keep=_normalize_keep(p.get("keep", "all"), p.get("keep_sets")), keep_sets=p.get("keep_sets")) for p in plans]
+    if not plans:
+        raise RefillError("no refill plans given")
+    paths = [output_paths(files, p["outdir"], base_dir) for p in plans]
+    flat = [o for pp in paths for o in pp.values()]
+    if len(set(flat)) != len(flat):
+        raise RefillError("two refill plans would write the same output file: give every plan its own outdir")
     ROOT = _root()
+    import numpy as np
+    jobs_by_file = {}
+    infos = {}
     for f in files:
-        _check_file(ROOT, f, specs, overwrite, copy_variations)
-        if os.path.exists(paths[f]) and not overwrite:
-            raise RefillError(f"output file {paths[f]} already exists (overwrite=True to replace it)")
-    return [refill_file(f, paths[f], specs, overwrite=overwrite, copy_variations=copy_variations) for f in files]
+        # one check per file for all the specs of all plans (the clash check does not depend on the plan)
+        allspecs = [s for p in plans for s in p["specs"]]
+        infos[f] = _check_file(ROOT, f, allspecs, overwrite, any(p["copy_variations"] for p in plans))
+        jobs = []
+        for pi, p in enumerate(plans):
+            dst = paths[pi][f]
+            if os.path.exists(dst) and not overwrite:
+                raise RefillError(f"output file {dst} already exists (overwrite=True to replace it)")
+            jobs.append(dict(dst=dst, specs=p["specs"], copy_variations=p["copy_variations"], keep=p["keep"],
+                             kept=_kept_for(infos[f], p["specs"], p["keep"], _keep_list(p["keep_sets"], f), f)))
+        jobs_by_file[f] = jobs
+    out = [[] for _ in plans]
+    for f in files:
+        for pi, rep in enumerate(_process_file(ROOT, np, f, jobs_by_file[f], infos[f])):
+            out[pi].append(rep)
+    return out
+
+
+def refill(files, outdir, specs, base_dir=None, overwrite=False, copy_variations=False, keep="all", keep_sets=None):
+    """Refill every file of `files` into `outdir` (see the module docstring). `specs` is a list of
+    {in_set, out_set, cut}; `base_dir` keeps the relative layout of the input files (else only the base name is used).
+    `keep` selects what the output files hold: "all" (default; a byte copy of the input plus the new sets) or "minimal" (a
+    new file with only `Ana/data/*` (Norm included), the TNamed records `Ana/sets` and `Ana/selection_config`, the new sets
+    with their `Ana/refill_<out_set>`, and the Ana/Hist directories named by `keep_sets`: a list of directory names
+    ('trk_10') or set ids (75: every trk/trs/sys/evt/crv directory of that set that exists), or a dict {input file: list}
+    for per-file lists; an entry that matches nothing is an error, the directories of the new sets are never copied).
+    All files are checked (sets, trees, cut names) before any is written. Returns a list of per-file report dicts
+    (entries and weights before/after the cut, refilled and not re-fillable histograms, sanity check, warnings, `keep`,
+    `bytes`, `kept_dirs`); raises RefillError."""
+    return refill_multi(files, [dict(outdir=outdir, specs=specs, copy_variations=copy_variations, keep=keep,
+                                     keep_sets=keep_sets)], base_dir=base_dir, overwrite=overwrite)[0]
 
 
 def compare_sets(file_a, set_a, file_b, set_b, rel_tol=0.):

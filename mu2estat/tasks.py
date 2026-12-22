@@ -233,6 +233,8 @@ TASKS = {t.name: t for t in (
               _p("overrides", "config builder overrides, 'key=value key=value' (hist_dir selects the input directory)", "text", ""),
               _p("copy_variations", "allow a config that reads sys_<set> variations of a re-filled set: they are copied from the original set (with a warning), not re-filled", "bool", False),
               _p("overwrite", "replace an out_set that already exists in the input files", "bool", False),
+              _p("keep", "what the re-filled files hold: minimal = Ana/data (Norm), the Ana/sets and Ana/selection_config records, the new sets and the histogram directories the config reads; all = a full copy of each input file plus the new sets", "text", "minimal", choices=("minimal", "all")),
+              _p("keep_sets", "keep=minimal: extra Ana/Hist directories (names like trk_10) or set ids to keep, comma separated", "text", ""),
               MASK, CL, _p("data", "asimov, blind or observed (as limits)", "text", "asimov", choices=("asimov", "blind", "observed")),
               R_MIN, R_MAX, _p("expect_signal", "signal strength of the Asimov data", default=0.), FREEZE, SETP, EXTRA, TIMEOUT),
              LIMIT_METRICS),   # also in metadata: eff_/n_in_/n_out_/entries_/sumw_<sample>_<out_set>, yield_<channel>_<process>
@@ -261,8 +263,9 @@ TASKS = {t.name: t for t in (
               _p("base_set", "id or name of the set of base_selections", "text", ""),
               _p("first_id", "id of the first written set (the others follow); must not clash with ids the analyzer books", "int", 9500, minimum=0, maximum=9999),
               _p("name_prefix", "prefix of the written set and cut names", "text", "opt"),
-              _p("check_top_n", "run selection_test (refill, model, limits) on the best N candidates; each takes ~1 min (JIT + a file copy)", "int", 0, minimum=0, maximum=20),
+              _p("check_top_n", "run selection_test (refill, model, limits) on the best N candidates; one refill pass for all of them (minimal output files)", "int", 0, minimum=0, maximum=20),
               _p("check_out_set", "set number the checks write into the refilled copies (default: the first unused number from 5000)", "text", ""),
+              _p("jobs", "checks: models and limits built in parallel (one process and one Combine thread each)", "int", 2, minimum=1, maximum=8),
               CL, _p("data", "asimov, blind or observed (as limits), for the checks", "text", "asimov", choices=("asimov", "blind", "observed")),
               MASK, EXTRA, TIMEOUT),
              ("fom_train", "fom_test", "fom_full", "s", "b", "eff", "fom_baseline", "n_candidates")),   # with check_top_n also: limit_exp_0_c<rank>, best_limit_exp_0, limit_exp_0

@@ -128,22 +128,16 @@ def _sample_files(cfg, hist_dir):
     return out
 
 
-@study
-def selection_test(model, workdir, refill="", in_set="", out_set="", cut="", overrides="", copy_variations=False,
-                   overwrite=False, mask_channels="", cl=0.90, data="asimov", r_min=None, r_max=None, expect_signal=0.,
-                   freeze="", set_parameters="", extra_args="", timeout=300):
-    """Expected limit with an extra cut on an existing selection set, without re-running Mu2eEvtAna.
+LIMIT_KEYS = ("cl", "data", "r_min", "r_max", "expect_signal", "freeze", "set_parameters", "extra_args", "timeout",
+              "mask_channels")
+MAX_JOBS = 8                      # hard cap of the parallel model builds / limits of a check (AGENTS.md: 20 cores in total)
 
-    `model` is a config-builder JSON config. Its sample files are re-filled into <workdir>/hists (mu2estat.refill): the
-    trk_<out_set> histograms from the trs_<in_set> tree entries that pass `cut` (a C++ expression of the tree branch
-    names, e.g. 'trk_t0 > 700 && trk_qual > 0.2'), the Norm tree untouched. The config is then built with its histograms
-    of in_set read from out_set, and the `limits` study runs on the model. Several sets (e.g. a signal set and the CRV-tagged
-    set a cosmic estimate uses) are given with `refill`, a JSON list of {in_set, out_set, cut}. `overrides` are config
-    builder overrides ('key=value key=value'). Variations (sys_<set>) cannot be re-filled: a config that reads them for a
-    re-filled set is refused unless copy_variations is set (they are then those of the original selection)."""
+
+def _setup(model, workdir, specs, overrides="", copy_variations=False, keep="minimal", keep_sets=""):
+    """Everything that is known before the refill: the remapped config, the files, the refill plan and the directories a
+    minimal file keeps. Returns a JSON-serializable dict (`plan` is the argument of `refill.refill_multi`)."""
     from .. import config_builder, refill as rf
 
-    specs = parse_refill(refill, in_set, out_set, cut)
     ov = parse_overrides(overrides)
     try:
         cfg = config_builder.load_config(model)
@@ -162,6 +156,8 @@ def selection_test(model, workdir, refill="", in_set="", out_set="", cut="", ove
                          "(the trees are nominal only). Drop the variations from the config, or pass copy_variations=true "
                          "to use the variations of the original selection for the cut selection (with a warning)")
     new_cfg, refs = remap_config(cfg, [dict(in_set=str(s["in_set"]), out_set=str(s["out_set"])) for s in specs], copy_variations)
+    if keep not in rf.KEEP_MODES:
+        raise StudyError(f"keep must be one of {rf.KEEP_MODES}, got {keep!r}")
 
     sample_files = _sample_files(cfg, hist_dir)
     files = list(dict.fromkeys(f for fs in sample_files.values() for f in fs))
@@ -169,12 +165,36 @@ def selection_test(model, workdir, refill="", in_set="", out_set="", cut="", ove
     base = hist_dir if hist_dir and all(not os.path.relpath(f, hist_dir).startswith("..") for f in files) else None
     try:
         outputs = rf.output_paths(files, hists, base)
-        for o in outputs.values():
-            if os.path.exists(o):
-                os.remove(o)                                  # this work directory's own earlier result
-        reports = rf.refill(files, hists, specs, base_dir=base, overwrite=overwrite, copy_variations=copy_variations)
     except rf.RefillError as e:
         raise StudyError(str(e)) from None
+    plan = dict(outdir=hists, specs=specs, copy_variations=copy_variations, keep=keep)
+    if keep == "minimal":
+        try:
+            dirs = config_builder.config_hist_dirs(new_cfg, ov)
+        except config_builder.ConfigError as e:
+            raise StudyError(f"which histogram directories the config reads: {e}") from None
+        extra = [x.strip() for x in str(keep_sets or "").replace(";", ",").split(",") if x.strip()]
+        per_file = {f: set(extra) for f in files}
+        for name, fs in sample_files.items():
+            for f in fs:
+                per_file[f] |= set(dirs.get(name, []))
+        plan["keep_sets"] = {f: sorted(d) for f, d in per_file.items()}
+    return dict(workdir=workdir, specs=specs, ov=ov, new_cfg=new_cfg, refs=refs, used=used, copy_variations=copy_variations,
+                sample_files=sample_files, outputs=outputs, hists=hists, base=base, plan=plan, files=files)
+
+
+def _clean_outputs(ctx):
+    for o in ctx["outputs"].values():
+        if os.path.exists(o):
+            os.remove(o)                                  # this work directory's own earlier result
+
+
+def _finish_impl(model, workdir, ctx=None, reports=None, limit=None):
+    """Remapped config -> model -> limits for a refilled work directory (`ctx` from `_setup`, `reports` of the refill)."""
+    from .. import config_builder
+
+    specs, new_cfg, refs, used = ctx["specs"], ctx["new_cfg"], ctx["refs"], ctx["used"]
+    sample_files, outputs, hists, ov = ctx["sample_files"], ctx["outputs"], ctx["hists"], ctx["ov"]
     by_file = {r["source"]: r for r in reports}
 
     # the histograms the config reads from the new sets must have been re-filled
@@ -184,6 +204,8 @@ def selection_test(model, workdir, refill="", in_set="", out_set="", cut="", ove
         raise StudyError(f"the config reads {missing}, which cannot be re-filled from the tree (no tree branch); "
                          "see docs/selection_test.md for the re-fillable histograms")
 
+    new_cfg = dict(new_cfg)
+    new_cfg["samples"] = [dict(s) for s in new_cfg["samples"]]
     for s in new_cfg["samples"]:
         if s["name"] in sample_files:
             s["files"] = [os.path.relpath(outputs[f], hists) for f in sample_files[s["name"]]]
@@ -221,15 +243,138 @@ def selection_test(model, workdir, refill="", in_set="", out_set="", cut="", ove
     for ch, c in info["channels"].items():
         for proc, y in c["yields"].items():
             meta[f"yield_{ch}_{proc}"] = y
-    res = limits_study(model_dir, os.path.join(workdir, "limits"), cl=cl, data=data, r_min=r_min, r_max=r_max,
-                       expect_signal=expect_signal, freeze=freeze, set_parameters=set_parameters, extra_args=extra_args,
-                       timeout=timeout, mask_channels=mask_channels)
+    lim = dict(limit or {})
+    res = limits_study(model_dir, os.path.join(workdir, "limits"), **lim)
     if res["status"] != "success":
         raise StudyError(f"limits on the re-filled model failed: {res['message']}")
     meta.update({k: v for k, v in res["metadata"].items() if k.startswith("limit_")})
     msg = res["message"] + "; cut: " + "; ".join(f"set {s['in_set']}->{s['out_set']}: {s['cut']}" for s in specs)
-    if copy_variations and used:
+    if ctx["copy_variations"] and used:
         warnings.append("variation histograms are copies of the original selection's (not re-filled)")
     return result("success", msg, files=[cfg_path, os.path.join(model_dir, "combined.txt")] + res["files"],
                   specs=specs, model_dir=model_dir, hist_dir=hists, refill_reports=reports, warnings=warnings,
-                  cl=cl, data=data, **meta)
+                  cl=lim.get("cl"), data=lim.get("data"), **meta)
+
+
+_finish_impl.__name__ = "selection_test"          # the task name in the result metadata
+_finish = study(_finish_impl)
+
+
+def _limit_kwargs(cl, data, r_min, r_max, expect_signal, freeze, set_parameters, extra_args, timeout, mask_channels):
+    return dict(cl=cl, data=data, r_min=r_min, r_max=r_max, expect_signal=expect_signal, freeze=freeze,
+                set_parameters=set_parameters, extra_args=extra_args, timeout=timeout, mask_channels=mask_channels)
+
+
+@study
+def selection_test(model, workdir, refill="", in_set="", out_set="", cut="", overrides="", copy_variations=False,
+                   overwrite=False, keep="minimal", keep_sets="", mask_channels="", cl=0.90, data="asimov", r_min=None,
+                   r_max=None, expect_signal=0., freeze="", set_parameters="", extra_args="", timeout=300):
+    """Expected limit with an extra cut on an existing selection set, without re-running Mu2eEvtAna.
+
+    `model` is a config-builder JSON config. Its sample files are re-filled into <workdir>/hists (mu2estat.refill): the
+    trk_<out_set> histograms from the trs_<in_set> tree entries that pass `cut` (a C++ expression of the tree branch
+    names, e.g. 'trk_t0 > 700 && trk_qual > 0.2'), the Norm tree untouched. The config is then built with its histograms
+    of in_set read from out_set, and the `limits` study runs on the model. Several sets (e.g. a signal set and the CRV-tagged
+    set a cosmic estimate uses) are given with `refill`, a JSON list of {in_set, out_set, cut}. `overrides` are config
+    builder overrides ('key=value key=value'). Variations (sys_<set>) cannot be re-filled: a config that reads them for a
+    re-filled set is refused unless copy_variations is set (they are then those of the original selection).
+    `keep` selects what the re-filled files hold: "minimal" (default) only the Norm tree and other Ana/data, the Ana/sets
+    and Ana/selection_config records, the new sets and the histogram directories the config reads (plus `keep_sets`, extra
+    directory names or set ids, comma separated); "all" a full copy of every input file with the new sets added."""
+    from .. import refill as rf
+
+    specs = parse_refill(refill, in_set, out_set, cut)
+    ctx = _setup(model, workdir, specs, overrides, copy_variations, keep, keep_sets)
+    try:
+        _clean_outputs(ctx)
+        reports = rf.refill_multi(ctx["files"], [ctx["plan"]], base_dir=ctx["base"], overwrite=overwrite)[0]
+    except rf.RefillError as e:
+        raise StudyError(str(e)) from None
+    res = _finish(model, workdir, ctx=ctx, reports=reports,
+                  limit=_limit_kwargs(cl, data, r_min, r_max, expect_signal, freeze, set_parameters, extra_args, timeout,
+                                      mask_channels))
+    if res["status"] != "success":
+        raise StudyError(res["message"])
+    return res
+
+
+def check_candidates(model, candidates, in_set, out_set, overrides="", jobs=2, keep="minimal", keep_sets="", overwrite=False,
+                     mask_channels="", cl=0.90, data="asimov", r_min=None, r_max=None, expect_signal=0., freeze="",
+                     set_parameters="", extra_args="", timeout=300):
+    """`selection_test` of several cuts of the same set in one pass: `candidates` is a list of {workdir, cut}. The sample
+    files are refilled for all candidates together (one event loop per input file: the cuts are columns of one RDataFrame,
+    each candidate gets its own files in <workdir>/hists), then the models are built and the limits run for up to `jobs`
+    candidates at a time (each in its own process, one thread each; `jobs` is capped at MAX_JOBS). Returns one result
+    dict per candidate, the same as `selection_test` returns for that candidate alone (written to its result.json)."""
+    from .. import refill as rf
+
+    jobs = max(1, min(int(jobs), MAX_JOBS))
+    lim = _limit_kwargs(cl, data, r_min, r_max, expect_signal, freeze, set_parameters, extra_args, timeout, mask_channels)
+    results = [None] * len(candidates)
+    ctxs = {}
+    for k, c in enumerate(candidates):
+        wd = os.path.abspath(c["workdir"])
+        os.makedirs(wd, exist_ok=True)
+        try:
+            ctxs[k] = _setup(model, wd, [dict(in_set=str(in_set), out_set=str(out_set), cut=c["cut"])], overrides, False, keep,
+                             keep_sets)
+            _clean_outputs(ctxs[k])
+        except StudyError as e:
+            results[k] = _write_result(wd, result("error", str(e)))
+    if ctxs:
+        ks = sorted(ctxs)
+        base = ctxs[ks[0]]["base"]
+        try:
+            reps = rf.refill_multi(ctxs[ks[0]]["files"], [ctxs[k]["plan"] for k in ks], base_dir=base,
+                                   overwrite=overwrite)
+        except rf.RefillError as e:
+            for k in ks:
+                results[k] = _write_result(ctxs[k]["workdir"], result("error", str(e)))
+            ks = []
+        else:
+            ks = list(zip(ks, reps))
+        _run_finish(model, ctxs, ks, lim, jobs, results)
+    return results
+
+
+def _write_result(workdir, res):
+    res["metadata"].setdefault("task", "selection_test")
+    path = os.path.join(workdir, "result.json")
+    runner.write_json(path, res)
+    res["files"].append(path)
+    return res
+
+
+def _run_finish(model, ctxs, todo, lim, jobs, results):
+    """`_finish` for the (candidate, reports) pairs of `todo`: in this process for jobs == 1, else in `jobs` worker processes."""
+    if jobs <= 1 or len(todo) <= 1:
+        for k, reports in todo:
+            results[k] = _finish(model, ctxs[k]["workdir"], ctx=ctxs[k], reports=reports, limit=lim)
+        return
+    import subprocess
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+
+    env = dict(os.environ, **runner.SINGLE_THREAD_ENV)
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    env["PYTHONPATH"] = os.pathsep.join([root] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+
+    def one(item):
+        k, reports = item
+        wd = ctxs[k]["workdir"]
+        args = os.path.join(wd, "finish_args.json")
+        runner.write_json(args, dict(model=model, workdir=wd, ctx=ctxs[k], reports=reports, limit=lim))
+        out = os.path.join(wd, "result.json")
+        if os.path.exists(out):
+            os.remove(out)
+        with open(os.path.join(wd, "finish.log"), "w") as log:
+            proc = subprocess.run([sys.executable, "-m", "mu2estat.studies._check_worker", args], env=env, stdout=log,
+                                  stderr=subprocess.STDOUT, cwd=wd)
+        if os.path.isfile(out):
+            with open(out) as f:
+                return k, json.load(f)
+        return k, result("error", f"the check worker exited with status {proc.returncode} without a result (see {wd}/finish.log)")
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for k, res in pool.map(one, todo):
+            results[k] = res
