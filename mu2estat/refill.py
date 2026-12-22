@@ -50,7 +50,11 @@ _TABLE = {
     "tsda_r_vs_cos": (("trk_tsda_cos", "trk_tsda_r"), "TSDA"), "tsda_r_vs_pr": (("trk_tsda_pr", "trk_tsda_r"), "TSDA"),
     "MC_PDG_0": ("trk_mc_pdg", None), "MC_PDG_1": ("fabs(trk_mc_pdg)", None),
     "MC_PSig": ("(trk_momerr > 0.) ? trk_mc_dp / trk_momerr : -999.", None),
+    "t0err": ("trk_t0err", None),
 }
+# Histograms whose fill quantity changed between Mu2eEvtAna versions (t0err: front, now middle, as trk_t0err). They are only
+# re-filled when filling them from the whole input tree reproduces the input set's histogram; otherwise they are not re-filled.
+VERIFY_HISTS = {"t0err"}
 TRACK_HIST_BRANCHES = {h: ((e,) if isinstance(e, str) else tuple(e), c) for h, (e, c) in _TABLE.items()}
 # The TSDA histograms are only filled for tracks that intersect the TSDA plane (no intersection: dt = -1e4)
 CONDITIONS = {"TSDA": "trk_tsda_dt > -9999.f"}
@@ -217,7 +221,8 @@ def _refill_one(ROOT, np, src, spec, treefile):
     not_refilled = {h: ("no tree branch" if h not in TRACK_HIST_BRANCHES else "branch missing: " + ", ".join(missing[h]))
                     for h in templates if h not in todo}
 
-    sel = df.Filter(f"(bool)({cut})", "cut")
+    base = df.Define("_rf_pass", f"(bool)({cut})")
+    sel = base.Filter("_rf_pass", "cut")
     cols, exprs = {}, {}
     n = 0
 
@@ -234,11 +239,11 @@ def _refill_one(ROOT, np, src, spec, treefile):
         cols[h] = ([col(e) for e in hexprs], cond)
     # conditions
     cond_cols = {c: col(CONDITIONS[c]) for c in {c for _, c in cols.values() if c}}
-    node = sel
+    node = base   # all entries (one event loop with the snapshot); the cut is applied below with the _rf_pass mask
     for e, name in exprs.items():
         node = node.Define(name, e)
     # columns to read
-    names = {_WEIGHT} | set(cond_cols.values())
+    names = {_WEIGHT, "_rf_pass"} | set(cond_cols.values())
     for c, _ in cols.values():
         names |= set(c)
     names = sorted(names)
@@ -252,30 +257,43 @@ def _refill_one(ROOT, np, src, spec, treefile):
     snap = sel.Snapshot("tree", treefile, cols_v, opts)
     arrays = node.AsNumpy(names)
     snap.GetValue()
-    n_sel = len(arrays[_WEIGHT])
-    w = arrays[_WEIGHT].astype(np.float64)
+    passed = arrays["_rf_pass"].astype(bool)
+    n_sel = int(passed.sum())
+    w_all = arrays[_WEIGHT].astype(np.float64)
+    w = w_all[passed]
     tot_entries = df.Count()
     tot_sumw = df.Sum(_WEIGHT)
     total_entries, total_sumw = int(tot_entries.GetValue()), float(tot_sumw.GetValue())
-    hists = {}
-    for h, (c, cond) in cols.items():
-        mask = arrays[cond_cols[cond]].astype(bool) if cond else None
-        xs = [arrays[x].astype(np.float64) for x in c]
-        ww = w
-        if mask is not None:
-            xs = [x[mask] for x in xs]
-            ww = w[mask]
+    def fill(h, c, cond, sel_mask):
+        mask = sel_mask & arrays[cond_cols[cond]].astype(bool) if cond else sel_mask
+        xs = [np.ascontiguousarray(arrays[x].astype(np.float64)[mask]) for x in c]
+        ww = np.ascontiguousarray(w_all[mask])
         hist = _fill_template(ROOT, templates[h], (i, o))
         if len(ww):
-            xs = [np.ascontiguousarray(x) for x in xs]
-            ww = np.ascontiguousarray(ww)
             if len(xs) == 1:
                 hist.FillN(len(ww), xs[0], ww)
             else:
                 hist.FillN(len(ww), xs[0], xs[1], ww)
-        hists[h] = hist
+        return hist
+
+    def contents(hh):
+        return np.array([hh.GetBinContent(b) for b in range(hh.GetNcells())])
+
+    hists = {}
+    unverified = []
+    for h, (c, cond) in cols.items():
+        if h in VERIFY_HISTS:
+            full, orig = contents(fill(h, c, cond, np.ones_like(passed))), contents(templates[h])
+            if not np.allclose(full, orig, rtol=1e-6, atol=1e-12):
+                not_refilled[h] = "the input histogram is not filled from this branch (older Mu2eEvtAna version)"
+                unverified.append(h)
+                continue
+        hists[h] = fill(h, c, cond, passed)
     rep = dict(in_set=i, out_set=o, cut=cut, entries_in=total_entries, entries_out=int(n_sel), sumw_in=total_sumw,
                sumw_out=float(w.sum()), refilled=sorted(hists), not_refilled=not_refilled, warnings=[])
+    if unverified:
+        rep["warnings"].append(f"not re-filled: {', '.join(unverified)}: the input trk_{i} histograms were not filled from the "
+                               "tree branch (made with an older Mu2eEvtAna version)")
     if ref is not None:
         flow = ref.Integral(0, ref.GetNbinsX() + 1)
         rep["sanity"] = dict(p_entries=float(ref.GetEntries()), p_integral_with_flow=float(flow),

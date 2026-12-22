@@ -31,19 +31,19 @@ if HAVE_ROOT:
 needs_root = unittest.skipUnless(HAVE_ROOT, "needs ROOT")
 needs_combine = unittest.skipUnless(HAVE_ROOT and HAVE_COMBINE, "needs a Combine environment")
 
-BRANCHES = ("weight", "trk_p", "trk_t0", "trk_qual", "trk_d0")
+BRANCHES = ("weight", "trk_p", "trk_t0", "trk_qual", "trk_d0", "trk_t0err")
 
 
 def make_events(seed, n, weighted):
     rng = np.random.default_rng(seed)
     p = np.concatenate([rng.normal(104.5, 0.6, n // 2), rng.uniform(60., 130., n - n // 2)]).astype(np.float32)   # includes under/overflow
     ev = dict(trk_p=p, trk_t0=rng.uniform(400., 1700., n).astype(np.float32), trk_qual=rng.uniform(0., 1., n).astype(np.float32),
-              trk_d0=rng.normal(0., 40., n).astype(np.float32),
+              trk_d0=rng.normal(0., 40., n).astype(np.float32), trk_t0err=rng.uniform(0.2, 1.8, n).astype(np.float32),
               weight=(rng.uniform(0.2, 1.8, n) if weighted else np.ones(n)).astype(np.float32))
     return ev
 
 
-def write_file(path, ev, set_id=40, sys_set=False, norm=None):
+def write_file(path, ev, set_id=40, sys_set=False, norm=None, t0err=None):
     """Ana/Hist/trk_<set>/{p,obs,t0,d0,qual-less 'trkQual'}, trs_<set>/tree (the events), Ana/data/Norm (one entry)."""
     f = ROOT.TFile(path, "RECREATE")
     hist = f.mkdir("Ana").mkdir("Hist")
@@ -55,6 +55,8 @@ def write_file(path, ev, set_id=40, sys_set=False, norm=None):
           "t0": ROOT.TH1F("t0", f"trk_{set_id}: track t_{{0}}", 40, 0., 2000.),
           "d0": ROOT.TH1F("d0", f"trk_{set_id}: track d0", 40, -200., 200.),
           "chi2NDof": ROOT.TH1F("chi2NDof", "no branch for this one", 20, 0., 10.)}
+    if t0err:   # "branch": filled from trk_t0err (current Mu2eEvtAna); "other": from another quantity (older versions)
+        hs["t0err"] = ROOT.TH1F("t0err", f"trk_{set_id}: track t_{{0}} uncertainty", 100, 0., 2.)
     for h in hs.values():
         h.SetDirectory(d)
     hs["chi2NDof"].Fill(1.)
@@ -73,6 +75,8 @@ def write_file(path, ev, set_id=40, sys_set=False, norm=None):
         hs["obs"].Fill(float(ev["trk_p"][i]), w)
         hs["t0"].Fill(float(ev["trk_t0"][i]), w)
         hs["d0"].Fill(float(ev["trk_d0"][i]), w)
+        if t0err:
+            hs["t0err"].Fill(float(ev["trk_t0err"][i]) * (1. if t0err == "branch" else 0.9), w)
     d.cd()
     for h in hs.values():
         h.Write()
@@ -243,6 +247,21 @@ class RefillTests(unittest.TestCase):
         self.assertTrue(f.Get("Ana/Hist/sys_41/obs_1"))
         f.Close()
         self.assertTrue(any("copy" in w for w in rep[0]["sets"][0]["warnings"]))
+
+    def test_t0err_is_refilled_only_when_the_input_was_filled_from_the_branch(self):
+        for mode, expect in (("branch", True), ("other", False)):
+            src = os.path.join(self.dir.name, mode, "ConvAna.cnv_ana.toy.m1.root")
+            os.makedirs(os.path.dirname(src))
+            write_file(src, self.ev, t0err=mode)
+            out = os.path.join(self.dir.name, "out_" + mode)
+            s = rf.refill([src], out, [dict(in_set=40, out_set=41, cut="trk_qual > 0.5")])[0]["sets"][0]
+            self.assertEqual("t0err" in s["refilled"], expect, mode)
+            self.assertEqual("t0err" in s["not_refilled"], not expect, mode)
+            self.assertEqual(any("t0err" in w for w in s["warnings"]), not expect, mode)
+            if expect:   # the cut applies to t0err like to the others
+                h = th1(os.path.join(out, "ConvAna.cnv_ana.toy.m1.root"), "Ana/Hist/trk_41/t0err")
+                sel = self.ev["trk_qual"] > 0.5
+                self.assertAlmostEqual(h.Integral(0, 101), float(self.ev["weight"][sel].astype(np.float64).sum()), places=3)
 
     def test_hist_table_matches_the_code_of_the_study(self):
         ok, missing = rf.refillable(["trk_p", "trk_t0"])

@@ -75,7 +75,10 @@ those of `limits` (`cl`, `data`, `mask_channels`, `extra_args`, ...). `overrides
 * **No `sys_<set>` variations**: the tree is nominal only. A config whose processes read variations of a re-filled set is
   refused; `copy_variations=true` copies the original set's variation histograms (a warning in the result) so they are not
   consistent with the cut.
-* Histograms without a tree branch (and a few that are only approximately derivable, e.g. `t0err`, `pExit`) are not
+* `t0err` is re-filled from `trk_t0err` (time uncertainty at the tracker middle) only when that reproduces the input set's
+  histogram over the whole tree; files from Mu2eEvtAna versions that filled it at the tracker front keep it out of the
+  re-filled set (reported in `not_refilled` and the warnings).
+* Histograms without a tree branch (and a few that are only approximately derivable, e.g. `pExit`) are not
   re-filled, among them `MC_GenE` and the other generator-truth histograms, the momentum at other positions, and the CRV
   and upstream-track histograms. The DIO tail of a model reads `trk_10/MC_GenE` and `dP` from a set that is not re-filled,
   which is unchanged by the cut (the tail's shape; its rate comes from the cut set).
