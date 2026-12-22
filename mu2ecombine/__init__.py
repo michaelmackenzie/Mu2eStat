@@ -19,10 +19,11 @@ from .shapes import Fit, Pdf, Product, Template
 from .envelope import Envelope, ALL_FAMILIES, DEFAULT_FAMILIES
 from .model import Model, ModelError, observable
 from .narrow import narrow_model
+from .counting import counting_model, window, window_kappas
 
 __version__ = "0.3.0"
 
 __all__ = ["convolved", "rebin2_to", "rebin_to", "replace_tail", "roll", "total", "transformed", "transformed2",
            "unroll", "InputError", "Mu2eEvtAnaFile", "Sample",
            "mu2eevtana_systematics", "mu2e_physics", "Fit", "Pdf", "Product", "Template", "Envelope", "ALL_FAMILIES",
-           "DEFAULT_FAMILIES", "Model", "ModelError", "observable", "narrow_model"]
+           "DEFAULT_FAMILIES", "Model", "ModelError", "observable", "narrow_model", "counting_model", "window", "window_kappas"]
