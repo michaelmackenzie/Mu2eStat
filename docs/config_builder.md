@@ -160,6 +160,23 @@ function, order, fit range, `sparse` fraction and whether the fallback was taken
 and, after the build, the fit status and chi2/ndf read back from `model.json`); the fits are drawn in `<channel>_<process>_fit`
 when figures are on.
 
+### Control-region models (SR + control channels, CR-constrained rates)
+
+A model with control regions is a plain list of channels: the signal region and each control region are channels with their
+own histogram path, observable range and process list, and the processes share names (so rates and nuisances are common). The
+region arithmetic of an analysis (which sets, which tracks, which backgrounds, which range) is not in the schema: an exporter
+evaluates it once. `examples/run1a/mumem_75_cr4000.json` and `mumep_40_cr4000.json` are the charge-inverted (e+) RMC control
+region of the mu- --> e- search and its mu- --> e+ counterpart, as `build_model.py -c 4000` builds them: no signal and no
+blind window in the control channel, the DIO only in the channel that selects e-, a floating RMC rate (`rate_params`
+`rmcNorm` on `rmc*`, no `rmcN`/`lumi` on the RMC) and an unconstrained RMC spectrum (`uncertainties.unconstrained`
+`RMCPower`, `RMCEndpoint` for the `mumem` file). No counting block (a single bin cannot use the control region). The
+priors are overrides of the same file: `prior.RMCPower=constrained prior.RMCEndpoint=constrained` is the "prior" model of the
+analysis' RMC constraint study. To fit one region alone, mask the others (Combine channel masks): the `limits` and
+`parameter_scan` tasks take `mask_channels=<channel,...>` (the workspace is made with `--channel-masks` and `mask_<channel>=1`
+is set), e.g. `mask_channels=cr4000_75` for the signal region alone, or `mask_channels=set_75 freeze=r` to scan what the
+control region alone measures. `examples/run1a/rmc_constraint.py` runs that study (limits SR / SR+CR / spectrum frozen, scans
+of RMCPower, rmcNorm and RMCEndpoint in the control region) from the two files.
+
 ## Envelope and data (schema /2)
 
 **`envelope`** (channel) adds a data-driven background, `mu2ecombine.Envelope`: function families are fit to the data outside the

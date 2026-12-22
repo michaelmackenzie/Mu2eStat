@@ -88,7 +88,7 @@ the types of the builder's defaults. `--model` accepts a model directory (with `
 
 | Task | What | Main metrics (`metadata`) |
 |---|---|---|
-| `limits` | Asimov / blind / observed upper limits, CL configurable (default 0.90) | `limit_obs`, `limit_exp_m2`, `limit_exp_m1`, `limit_exp_0`, `limit_exp_p1`, `limit_exp_p2` |
+| `limits` | Asimov / blind / observed upper limits, CL configurable (default 0.90); `mask_channels` leaves channels out of the fit | `limit_obs`, `limit_exp_m2`, `limit_exp_m1`, `limit_exp_0`, `limit_exp_p1`, `limit_exp_p2` |
 | `significance` | Expected discovery significance for a signal strength (Asimov), or observed (`data=observed`) | `significance_exp`, `pvalue_exp` (Asimov); `significance_obs`, `pvalue_obs` (observed) |
 | `livetime_scan` | Expected limit vs. exposure scale, through the frozen `yieldScale` rate parameter | `scales`, `limits_exp_0`, `limit_exp_*` at scale 1 |
 | `fit_range_scan` | Expected limit vs. fit range, by narrowing the written model | `best_low`, `best_high`, `limit_exp_0_best`, `points` |
@@ -96,6 +96,7 @@ the types of the builder's defaults. `--model` accepts a model directory (with `
 | `envelope_scan` | r scans per envelope function and profiled index (discrete profiling) | `n_functions`, `envelope_max_deviation` |
 | `fit_diagnostics` | Signal+background FitDiagnostics fit (Asimov at `signal_strength` or observed); pre-/post-fit stacks and nuisance pull figures | `r_fit`, `r_err_lo`, `r_err_hi`, `fit_status`, `n_nuisances` |
 | `compare_models` | Compare two written models (this and `other`): cards, rates, fits, shapes bin by bin, workspace parameters | `identical`, `n_rate_diffs`, `max_shape_rel_diff`, `max_param_rel_diff` |
+| `parameter_scan` | Profile-likelihood scan of one parameter (MultiDimFit grid), channels can be masked (`mask_channels`): best fit, 68/95% intervals, figure | `best`, `lo68`, `hi68`, `lo95`, `hi95` |
 | `nuisance_comparison` | Limit with all nuisances profiled vs. frozen | `limit_exp_0_full`, `limit_exp_0_frozen`, `systematic_degradation` |
 
 The exposure scan needs the model to declare `model.rate_param("yieldScale", processes="*")`. Each scan point sets and freezes
