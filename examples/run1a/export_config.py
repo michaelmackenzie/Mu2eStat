@@ -18,8 +18,8 @@ Shapes: the per-component choices of build_model.py (FIT_PDF_TYPE auto) are writ
 the shape sets, UNCUT_SHAPE_SETS): the signal and DIO are templates, the other components binned fits (Chebychev for
 cosmic/RPC/pbar with the sparse-MC uniform fallback, endpoint / exp_poly for the RMC, the mu- --> e- RMC fit from 98 MeV/c),
 the cosmic shape also uses the CRV-tagged set + 1000. `--functions` (unbinned fits, signal DSCB) and `--rmc-power` /
-`--rmc-endpoint` (the spectrum variations and their priors) are exported too. Not yet: the DIO tail convolution and the
-rate from the control regions (next step), control regions, the envelope. FIT_* environment variables that build_model.py
+`--rmc-endpoint` (the spectrum variations and their priors) are exported too. The DIO tail (`tail`: generated spectrum x response
+above 102 MeV/c, FIT_TAIL_MODEL=none switches it off) and the cosmic `rate_fallback` are exported. Not yet: control regions, the envelope. FIT_* environment variables that build_model.py
 reads (FIT_SHAPE_RANGE_<COMP>, FIT_SHAPE_SETS_<COMP>, FIT_RMC_SHAPE, ...) are honoured the same way, so a variant of the
 analysis model can be exported. One config per model flavour: there are no variants; `--rmc-free` gives the flavour with a
 floating RMC rate (rmcNorm).
@@ -35,6 +35,7 @@ SCHEMA = "mu2estat.config_builder/2"
 HIST_DIR = "$CONVANA_HIST_PATH"          # resolved when the model is built (override hist_dir=<dir> to change it)
 POI_RANGE = [-50., 50.]                  # build_model.py default (--poi-range)
 # ROOT colour indices of build_model.color() (kBlue=600, kMagenta=616, kAzure=860, kGreen=416, kRed=632 and the offsets)
+DIO_TAIL_REL_ERROR = 0.2     # build_model.py: mc.replace_tail(h, DIO_TAIL_START, reference, rel_error=0.2)
 COLORS = {"signal": 600, "dio": 606, "cosmic": 856, "pbar": 613, "rpc_ext": 410, "rpc_int": 407, "rmc_ext": 625,
           "rmc_ext_0n": 625, "rmc_ext_1n": 627, "rmc_int": 623, "rmc_int_0n": 623, "rmc_int_1n": 624}
 EXAMPLES = (("mumem_75", dict(process="mumem", selections=[75], rmc_free=False)),
@@ -106,6 +107,10 @@ def component_shape(bm, comp, process, region, functions=False, rmc_power="off",
         shape = {"model": "fit", "function": "dscb", "binned": False,
                  "fit_range": list(shape_range or (region.xmin, min(region.xmax, bm.SIGNAL_FIT_MAX[process])))}
     elif comp == "dio":
+        if bm.env_setting("TAIL_MODEL", comp, "convolution").lower() == "convolution" and region.xmax > bm.DIO_TAIL_START:
+            # the tail above DIO_TAIL_START is the generated spectrum (set 10) convolved with the momentum response
+            out["tail"] = {"start": float(bm.DIO_TAIL_START), "truth": "trk_10/MC_GenE", "response": "trk_10/dP",
+                           "rel_error": DIO_TAIL_REL_ERROR}
         return dict(out, **({"shape": _hist_shape(hists)} if hists else {})) or None
     else:
         function = bm.analytic_pdf(process, comp, region, None, f"{comp}_shape", shape_range[0] if shape_range else None)
@@ -195,7 +200,7 @@ def export(analysis_dir, process, selections, rmc_free=False, exposure_name="run
     cfg = {
         "schema": SCHEMA, "name": name,
         "description": f"Run 1A {process} model, selection set(s) {' '.join(map(str, selections))}"
-                       f"{', floating RMC rate (rmcNorm)' if rmc_free else ''}; the shapes of build_model.py (DIO tail: not yet). Written by "
+                       f"{', floating RMC rate (rmcNorm)' if rmc_free else ''}; the shapes of build_model.py (with the DIO tail replacement where the window reaches it). Written by "
                        "export_config.py from the analysis' samples.py and build_model.py: edit the numbers or regenerate.",
         "hist_dir": hist_dir,
         "workspace": True,

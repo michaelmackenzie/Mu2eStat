@@ -1,7 +1,7 @@
 {
  "schema": "mu2estat.config_builder/2",
  "name": "mumem_75",
- "description": "Run 1A mumem model, selection set(s) 75; the shapes of build_model.py (DIO tail: not yet). Written by export_config.py from the analysis' samples.py and build_model.py: edit the numbers or regenerate.",
+ "description": "Run 1A mumem model, selection set(s) 75; the shapes of build_model.py (with the DIO tail replacement where the window reaches it). Written by export_config.py from the analysis' samples.py and build_model.py: edit the numbers or regenerate.",
  "hist_dir": "$CONVANA_HIST_PATH",
  "workspace": true,
  "poi": {
@@ -153,7 +153,13 @@
      "sample": "signal"
     },
     {
-     "sample": "dio"
+     "sample": "dio",
+     "tail": {
+      "start": 102.0,
+      "truth": "trk_10/MC_GenE",
+      "response": "trk_10/dP",
+      "rel_error": 0.2
+     }
     },
     {
      "sample": "cosmic",
