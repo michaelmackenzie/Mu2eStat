@@ -170,8 +170,8 @@ class Run1AExampleTests(unittest.TestCase):
         return sorted(f for f in os.listdir(self.DIR) if f.endswith(".json"))
 
     def test_examples_validate_and_describe(self):
-        self.assertEqual(self.files(), ["mumem_75.json", "mumep_40.json", "mumep_40_env.json",
-                                       "mumep_40_rmcfree.json"])
+        self.assertEqual(self.files(), ["mumem_75.json", "mumem_75_cr4000.json", "mumep_40.json", "mumep_40_cr4000.json",
+                                       "mumep_40_env.json", "mumep_40_rmcfree.json"])
         for f in self.files():
             path = os.path.join(self.DIR, f)
             with open(path) as fh:
@@ -193,8 +193,41 @@ class Run1AExampleTests(unittest.TestCase):
             self.assertEqual(d["problems"], [])
             keys = {k["key"] for k in d["knobs"]}
             self.assertTrue({"ngen.signal", "generated_livetime.cosmic", "npot_scale", "poi_hi"} <= keys, f)
-            self.assertIsNotNone(d["channels"][0]["blind"])
+            self.assertIsNotNone(d["channels"][0]["blind"])           # the signal region (first channel) is blinded
             self.assertTrue(cb.validate_report(path, {"npot_scale": "2", "ngen.signal": "1e7"})["ok"])
+
+    def test_control_region_flavours(self):
+        """-c 4000: signal region + charge-inverted RMC control region; the region-flag arithmetic is written out."""
+        def load(name):
+            with open(os.path.join(self.DIR, name)) as f:
+                return json.load(f)
+        for name, sel, dio_in_cr, cr_range in (("mumem_75_cr4000.json", 75, False, [94., 105.]),
+                                                      ("mumep_40_cr4000.json", 40, True, [87., 97.])):
+            cfg = load(name)
+            sr, cr = cfg["channels"]
+            self.assertEqual((sr["name"], cr["name"]), (f"set_{sel}", f"cr4000_{sel}"))
+            self.assertEqual((sr["hist"], cr["hist"]), (f"trk_{sel}/obs", f"trk_{4000 + sel}/obs"))
+            self.assertEqual(cr["observable"]["name"], f"obs_{4000 + sel}")
+            self.assertEqual([cr["observable"]["lo"], cr["observable"]["hi"]], cr_range)
+            self.assertIn("blind", sr)
+            self.assertNotIn("blind", cr)                                   # no signal, no blind window
+            procs = lambda ch: [p["sample"] for p in ch["processes"]]       # noqa: E731
+            self.assertIn("signal", procs(sr))
+            self.assertNotIn("signal", procs(cr))
+            self.assertEqual("dio" in procs(cr), dio_in_cr)                 # DIO follows the track charge
+            self.assertEqual("dio" in procs(sr), not dio_in_cr)
+            # the RMC rate floats (rmcNorm, no rmcN, no lumi on the RMC) and the RMC spectrum power is free
+            self.assertEqual([r["name"] for r in cfg["rate_params"]], ["rmcNorm"])
+            self.assertNotIn("rmcN", [x["name"] for x in cfg["uncertainties"]["lnN"]])
+            self.assertIn("RMCPower", cfg["uncertainties"]["unconstrained"])
+            self.assertNotIn("counting", cfg)
+            self.assertEqual(cb.validate_config(cfg), [])
+            rmc = [p for p in cr["processes"] if p["sample"].startswith("rmc")]
+            self.assertTrue(rmc and all(any(v["name"] == "RMCPower" for v in p["variations"]) for p in rmc if p["sample"].endswith("0n")
+                                        or p["sample"] in ("rmc_ext", "rmc_int")))
+        # the studies' other treatment of the spectrum is an override of the same file
+        path = os.path.join(self.DIR, "mumem_75_cr4000.json")
+        self.assertTrue(cb.validate_report(path, {"prior.RMCPower": "constrained", "prior.RMCEndpoint": "constrained"})["ok"])
 
     def test_rmcfree_flavour(self):
         def load(name):

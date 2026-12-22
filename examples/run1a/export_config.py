@@ -19,7 +19,11 @@ the shape sets, UNCUT_SHAPE_SETS): the signal and DIO are templates, the other c
 cosmic/RPC/pbar with the sparse-MC uniform fallback, endpoint / exp_poly for the RMC, the mu- --> e- RMC fit from 98 MeV/c),
 the cosmic shape also uses the CRV-tagged set + 1000. `--functions` (unbinned fits, signal DSCB) and `--rmc-power` /
 `--rmc-endpoint` (the spectrum variations and their priors) are exported too. The DIO tail (`tail`: generated spectrum x response
-above 102 MeV/c, FIT_TAIL_MODEL=none switches it off) and the cosmic `rate_fallback` are exported. The background envelope (`--envelope`, explicit families and thresholds) and the MDS data samples are exported. The cut-and-count model (`counting`, build_model.py without --no-cc; `--no-counting` leaves it out) is exported too. Not yet: control regions. FIT_* environment variables that build_model.py
+above 102 MeV/c, FIT_TAIL_MODEL=none switches it off) and the cosmic `rate_fallback` are exported. The background envelope (`--envelope`, explicit families and thresholds) and the MDS data samples are exported. The cut-and-count model (`counting`, build_model.py without --no-cc; `--no-counting` leaves it out) is exported too. Control regions (`-c <offsets>`, the sums of 1000/2000/4000 added to each set; `--charge-inverted-range LO HI`) are
+channels of their own: the exporter evaluates the region-flag arithmetic (charge of the tracks, which backgrounds, the ranges,
+no signal and no blind window in a charge-inverted channel, the observable and histogram names) into explicit channels. A
+charge-inverted region makes the RMC rate float (rmcNorm, `--rmc-free` implied) and the RMC spectrum power free (`--rmc-power
+auto`, as build_model.py), and the model has no counting block (the study that uses it passes build_model.py `--no-cc`). FIT_* environment variables that build_model.py
 reads (FIT_SHAPE_RANGE_<COMP>, FIT_SHAPE_SETS_<COMP>, FIT_RMC_SHAPE, ...) are honoured the same way, so a variant of the
 analysis model can be exported. One config per model flavour: there are no variants; `--rmc-free` gives the flavour with a
 floating RMC rate (rmcNorm).
@@ -41,7 +45,12 @@ COLORS = {"signal": 600, "dio": 606, "cosmic": 856, "pbar": 613, "rpc_ext": 410,
 EXAMPLES = (("mumem_75", dict(process="mumem", selections=[75], rmc_free=False)),
             ("mumep_40", dict(process="mumep", selections=[40], rmc_free=False)),
             ("mumep_40_rmcfree", dict(process="mumep", selections=[40], rmc_free=True)),
-            ("mumep_40_env", dict(process="mumep", selections=[40], rmc_free=False, envelope=True, data_samples=True)))
+            ("mumep_40_env", dict(process="mumep", selections=[40], rmc_free=False, envelope=True, data_samples=True)),
+            # the charge-inverted (e+) RMC control region of the mu- --> e- search, as rmc_constraint_study.py builds it
+            # (-c 4000 --charge-inverted-range 94 105 --rmc-endpoint free; the power is free as the 'auto' of a control region)
+            ("mumem_75_cr4000", dict(process="mumem", selections=[75], rmc_free=False, control_regions=[4000],
+                                     charge_inverted_range=(94., 105.), rmc_endpoint="free")),
+            ("mumep_40_cr4000", dict(process="mumep", selections=[40], rmc_free=False, control_regions=[4000])))
 
 
 class Recorder:
@@ -169,26 +178,46 @@ def data_sample_entries(samples):
 
 
 def export(analysis_dir, process, selections, rmc_free=False, exposure_name="run1a", two_bb=False, reference=None,
-           name=None, hist_dir=HIST_DIR, functions=False, rmc_power="off", rmc_endpoint="off", envelope=False,
-           data_samples=False, counting=True):
+           name=None, hist_dir=HIST_DIR, functions=False, rmc_power="auto", rmc_endpoint="off", envelope=False,
+           data_samples=False, counting=True, control_regions=(), charge_inverted_range=None):
     """The config (a dict) of the model `build_model.py -p <process> -s "<selections>" [--rmc-free] [--envelope]` builds.
     envelope: the background envelope of every non-control channel (and `lumi` does not apply to it); data_samples: the MDS
     data ensembles as samples (data source `sample`). counting: the `counting` block of build_model.py's cut-and-count model
-    (optimized window; with a floating RMC rate the counting model has no control region and keeps the rmcN prior)."""
+    (optimized window; with a floating RMC rate the counting model has no control region and keeps the rmcN prior).
+    control_regions: offsets (sums of 1000/2000/4000) of control channels added to every selection, as build_model.py -c;
+    charge_inverted_range: their momentum range when charge-inverted (build_model.py --charge-inverted-range). A
+    charge-inverted region floats the RMC rate (rmcNorm) and, with rmc_power "auto", the RMC spectrum power; models with
+    control regions have no counting block."""
     samples, bm = load_analysis(analysis_dir)
     exposure = samples.Exposure(exposure_name, two_bb)
     if reference:
         exposure.reference = reference
     infos = samples.dataset_info(exposure)
     mode = exposure.hist_mode
-    name = name or "_".join([process] + [str(s) for s in selections] + (["rmcfree"] if rmc_free else [])
-                            + (["env"] if envelope else []))
+    control_regions = [int(o) for o in control_regions]
+    for o in control_regions:
+        if o % 1000 or not 1 <= o // 1000 <= 7:
+            sys.exit(f"export_config.py: control region offset {o} is not a sum of the flags 1000, 2000 and 4000")
+    flags = [x // 1000 for x in list(selections) + control_regions]
+    rmc_control = any(f & (bm.CHARGE_INVERTED // 1000) for f in flags)
+    rmc_free = rmc_free or rmc_control               # build_model.py: a charge-inverted region floats the RMC rate
+    if rmc_power == "auto":
+        rmc_power = "free" if rmc_control else "off"
+    if control_regions:
+        counting = False
+    name = name or "_".join([process] + [str(s) for s in selections] + [f"cr{o}" for o in control_regions]
+                            + (["rmcfree"] if rmc_free and not rmc_control else []) + (["env"] if envelope else []))
 
     sample_cfg, channels, present = {}, [], []
-    for sel in selections:
-        region = bm.Region(process, sel)
-        if region.is_control:
-            sys.exit("export_config.py: control regions (selection flags 1000/2000/4000) are not exported yet")
+    regions = []
+    for s in selections:
+        for sel in [s] + [s + o for o in control_regions]:
+            region = bm.Region(process, sel)
+            if charge_inverted_range and region.charge_inverted:
+                region.xmin, region.xmax = charge_inverted_range
+            regions.append(region)
+    for region in regions:
+        sel = region.selection
         comps = (["signal"] if region.has_signal else []) + bm.background_components(process, region)
         procs = []
         for comp in comps:
@@ -208,7 +237,7 @@ def export(analysis_dir, process, selections, rmc_free=False, exposure_name="run
               "processes": procs}
         if region.has_signal:
             ch["blind"] = list(bm.BLIND[process])
-        if envelope:
+        if envelope and not region.is_control:
             ch["data"] = {"source": "asimov"}
             ch["envelope"] = envelope_block(bm, process)
         channels.append(ch)
@@ -282,9 +311,14 @@ def main(argv=None):
     p.add_argument("--envelope", action="store_true", help="a background envelope in every non-control channel (build_model.py --envelope)")
     p.add_argument("--data-samples", action="store_true", help="add the MDS data ensembles (data_mds3c, data_mds3d) as samples")
     p.add_argument("--functions", action="store_true", help="unbinned fits and a DSCB signal (build_model.py --functions)")
-    p.add_argument("--rmc-power", choices=("off", "constrained", "free"), default="off",
-                   help="RMCPower spectrum variations of the 0n RMC and their prior (build_model.py default: off without a "
-                        "charge-inverted region)")
+    p.add_argument("-c", "--control-regions", default="",
+                   help="control region offsets added to each set, space separated (build_model.py -c; e.g. 4000 for the "
+                        "charge-inverted RMC control region)")
+    p.add_argument("--charge-inverted-range", type=float, nargs=2, metavar=("LO", "HI"),
+                   help="momentum range of the charge-inverted channels (build_model.py default: mumem 95-105, mumep 87-97)")
+    p.add_argument("--rmc-power", choices=("auto", "off", "constrained", "free"), default="auto",
+                   help="RMCPower spectrum variations of the 0n RMC and their prior (auto, as build_model.py: free with a "
+                        "charge-inverted region, otherwise off)")
     p.add_argument("--rmc-endpoint", choices=("off", "constrained", "free"), default="off")
     p.add_argument("--no-counting", action="store_true", help="no `counting` block (build_model.py --no-cc)")
     p.add_argument("--exposure", default="run1a", choices=("run1a", "run2"))
@@ -292,7 +326,7 @@ def main(argv=None):
     p.add_argument("--reference", type=float, help="branching fraction at r = 1 (default: the analysis')")
     p.add_argument("--name", help="model name (default: <process>_<sets>[_rmcfree])")
     p.add_argument("--hist-dir", default=HIST_DIR, help=f"hist_dir of the config (default {HIST_DIR})")
-    p.add_argument("--all", action="store_true", help="write the example models (mumem_75, mumep_40, mumep_40_rmcfree, mumep_40_env) to -o <dir>")
+    p.add_argument("--all", action="store_true", help="write the example models (mumem_75, mumep_40, mumep_40_rmcfree, mumep_40_env, mumem_75_cr4000, mumep_40_cr4000) to -o <dir>")
     p.add_argument("-o", "--output", required=True, help="output file (a directory with --all)")
     args = p.parse_args(argv)
     common = dict(exposure_name=args.exposure, two_bb=args.two_bb, reference=args.reference, hist_dir=args.hist_dir,
@@ -301,9 +335,10 @@ def main(argv=None):
     if args.all:
         os.makedirs(args.output, exist_ok=True)
         for name, kw in EXAMPLES:
-            write(export(args.analysis_dir, name=name, **kw, **common), os.path.join(args.output, f"{name}.json"))
+            write(export(args.analysis_dir, name=name, **{**common, **kw}), os.path.join(args.output, f"{name}.json"))
         return 0
     write(export(args.analysis_dir, args.process, [int(s) for s in args.selections.split()], args.rmc_free, name=args.name,
+                 control_regions=args.control_regions.split(), charge_inverted_range=args.charge_inverted_range,
                  envelope=args.envelope, data_samples=args.data_samples or args.envelope, **common), args.output)
     return 0
 

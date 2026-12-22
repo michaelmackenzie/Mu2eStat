@@ -1,0 +1,534 @@
+{
+ "schema": "mu2estat.config_builder/2",
+ "name": "mumep_40_cr4000",
+ "description": "Run 1A mumep model, selection set(s) 40, floating RMC rate (rmcNorm); the shapes of build_model.py (with the DIO tail replacement where the window reaches it). Written by export_config.py from the analysis' samples.py and build_model.py: edit the numbers or regenerate.",
+ "hist_dir": "$CONVANA_HIST_PATH",
+ "workspace": true,
+ "poi": {
+  "range": [
+   -50.0,
+   50.0
+  ],
+  "reference": {
+   "value": 1e-15,
+   "label": "R_mue = BR(signal) / BR(capture)"
+  }
+ },
+ "figure_label": [
+  "#bf{Mu2e} #it{Simulation}",
+  "3.86 kW beam; 28 days running; 5.6 x 10^{15} muon stops"
+ ],
+ "card_comments": [
+  "N(POT): 7.284e+18",
+  "Livetime: 7.814e+05",
+  "N(muons): 5.588e+15"
+ ],
+ "samples": [
+  {
+   "name": "signal",
+   "title": "#mu^{-}#rightarrowe^{+}",
+   "files": [
+    "ConvAna.cnv_ana.cpos1b1s5r0103.m1.root"
+   ],
+   "files_mode": "pooled",
+   "normalization": {
+    "method": "ngen",
+    "npot": 7.283861522123893e+18,
+    "rate": 4.67172426e-19,
+    "ngen": 10000000.0,
+    "events": 3189975
+   },
+   "color": 600,
+   "signal": true
+  },
+  {
+   "name": "cosmic",
+   "title": "Cosmic ray",
+   "files": [
+    "ConvAna.cnv_ana.cry4ab1s5r0103.m1.root"
+   ],
+   "files_mode": "pooled",
+   "normalization": {
+    "method": "livetime",
+    "exposure": 781401.6,
+    "generated_livetime": 5719630.094637224,
+    "events": 4144049
+   },
+   "color": 856
+  },
+  {
+   "name": "rpc_ext",
+   "title": "RPC (external)",
+   "files": [
+    "ConvAna.cnv_ana.rpce1b1s5r0103.m1.root"
+   ],
+   "files_mode": "pooled",
+   "normalization": {
+    "method": "ngen",
+    "npot": 7.283861522123893e+18,
+    "rate": 4.997958463632287e-12,
+    "ngen": 5000000000.0,
+    "events": 483739
+   },
+   "color": 410
+  },
+  {
+   "name": "rpc_int",
+   "title": "RPC (internal)",
+   "files": [
+    "ConvAna.cnv_ana.rpci1b1s5r0103.m1.root"
+   ],
+   "files_mode": "pooled",
+   "normalization": {
+    "method": "ngen",
+    "npot": 7.283861522123893e+18,
+    "rate": 3.448591339906278e-14,
+    "ngen": 125000000.0,
+    "events": 1923173
+   },
+   "color": 407
+  },
+  {
+   "name": "pbar",
+   "title": "Antiproton",
+   "files": [
+    "ConvAna.cnv_ana.pbar1b1s5r0103.m1.root"
+   ],
+   "files_mode": "pooled",
+   "normalization": {
+    "method": "ngen",
+    "npot": 7.283861522123893e+18,
+    "rate": 4.7e-18,
+    "ngen": 30000000.0,
+    "events": 6328053
+   },
+   "color": 613
+  },
+  {
+   "name": "rmc_ext_0n",
+   "title": "RMC (0n-ext)",
+   "files": [
+    "ConvAna.cnv_ana.rmce0b1s5r0103.m1.root"
+   ],
+   "files_mode": "pooled",
+   "normalization": {
+    "method": "ngen",
+    "npot": 7.283861522123893e+18,
+    "rate": 9.389853457006527e-11,
+    "ngen": 7000000000.0,
+    "events": 4963112
+   },
+   "color": 625
+  },
+  {
+   "name": "rmc_ext_1n",
+   "title": "RMC (1n-ext)",
+   "files": [
+    "ConvAna.cnv_ana.rmce1b1s5r0103.m1.root"
+   ],
+   "files_mode": "pooled",
+   "normalization": {
+    "method": "ngen",
+    "npot": 7.283861522123893e+18,
+    "rate": 1.259966383188992e-10,
+    "ngen": 7000000000.0,
+    "events": 2972936
+   },
+   "color": 627
+  },
+  {
+   "name": "rmc_int_0n",
+   "title": "RMC (0n-int)",
+   "files": [
+    "ConvAna.cnv_ana.rmci0b1s5r0103.m1.root"
+   ],
+   "files_mode": "pooled",
+   "normalization": {
+    "method": "ngen",
+    "npot": 7.283861522123893e+18,
+    "rate": 6.478998885334503e-13,
+    "ngen": 50000000.0,
+    "events": 1212025
+   },
+   "color": 623
+  },
+  {
+   "name": "rmc_int_1n",
+   "title": "RMC (1n-int)",
+   "files": [
+    "ConvAna.cnv_ana.rmci1b1s5r0103.m1.root"
+   ],
+   "files_mode": "pooled",
+   "normalization": {
+    "method": "ngen",
+    "npot": 7.283861522123893e+18,
+    "rate": 8.693768044004045e-13,
+    "ngen": 50000000.0,
+    "events": 508260
+   },
+   "color": 624
+  },
+  {
+   "name": "dio",
+   "title": "DIO",
+   "files": [
+    "ConvAna.cnv_ana.dio00b1s5r0103.m1.root"
+   ],
+   "files_mode": "pooled",
+   "normalization": {
+    "method": "ngen",
+    "npot": 7.283861522123893e+18,
+    "rate": 1.090887504638e-14,
+    "ngen": 25000000.0,
+    "events": 9326445
+   },
+   "color": 606
+  }
+ ],
+ "channels": [
+  {
+   "name": "set_40",
+   "hist": "trk_40/obs",
+   "observable": {
+    "name": "obs_40",
+    "lo": 87.0,
+    "hi": 97.0,
+    "bin_width": 0.2,
+    "title": "Momentum (MeV/c)"
+   },
+   "processes": [
+    {
+     "sample": "signal"
+    },
+    {
+     "sample": "cosmic",
+     "rate_fallback": {
+      "hists": [
+       "trk_1040/obs"
+      ],
+      "divide_by": 471.0
+     },
+     "shape": {
+      "model": "fit",
+      "function": "chebychev",
+      "order": 2,
+      "binned": true,
+      "sparse_fallback": {
+       "min_filled_fraction": 0.75,
+       "model": "uniform"
+      },
+      "hists": [
+       "trk_40/obs",
+       "trk_1040/obs"
+      ],
+      "combine": "sum"
+     }
+    },
+    {
+     "sample": "rpc_ext",
+     "shape": {
+      "model": "fit",
+      "function": "chebychev",
+      "order": 1,
+      "binned": true,
+      "sparse_fallback": {
+       "min_filled_fraction": 0.75,
+       "model": "uniform"
+      }
+     }
+    },
+    {
+     "sample": "rpc_int",
+     "shape": {
+      "model": "fit",
+      "function": "chebychev",
+      "order": 2,
+      "binned": true,
+      "sparse_fallback": {
+       "min_filled_fraction": 0.75,
+       "model": "uniform"
+      }
+     }
+    },
+    {
+     "sample": "pbar",
+     "shape": {
+      "model": "fit",
+      "function": "chebychev",
+      "order": 1,
+      "binned": true,
+      "sparse_fallback": {
+       "min_filled_fraction": 0.75,
+       "model": "uniform"
+      }
+     }
+    },
+    {
+     "sample": "rmc_ext_0n",
+     "variations": [
+      {
+       "name": "RMCPower",
+       "systematic": "RMCPower",
+       "sets": [
+        40
+       ],
+       "mode": "shape_only"
+      }
+     ],
+     "shape": {
+      "model": "fit",
+      "function": "endpoint",
+      "order": 1,
+      "binned": true
+     }
+    },
+    {
+     "sample": "rmc_ext_1n",
+     "shape": {
+      "model": "fit",
+      "function": "exp_poly",
+      "order": 2,
+      "binned": true
+     }
+    },
+    {
+     "sample": "rmc_int_0n",
+     "variations": [
+      {
+       "name": "RMCPower",
+       "systematic": "RMCPower",
+       "sets": [
+        40
+       ],
+       "mode": "shape_only"
+      }
+     ],
+     "shape": {
+      "model": "fit",
+      "function": "endpoint",
+      "order": 1,
+      "binned": true
+     }
+    },
+    {
+     "sample": "rmc_int_1n",
+     "shape": {
+      "model": "fit",
+      "function": "exp_poly",
+      "order": 2,
+      "binned": true
+     }
+    }
+   ],
+   "blind": [
+    90.0,
+    93.0
+   ]
+  },
+  {
+   "name": "cr4000_40",
+   "hist": "trk_4040/obs",
+   "observable": {
+    "name": "obs_4040",
+    "lo": 87.0,
+    "hi": 97.0,
+    "bin_width": 0.2,
+    "title": "Momentum (MeV/c)"
+   },
+   "processes": [
+    {
+     "sample": "dio"
+    },
+    {
+     "sample": "cosmic",
+     "rate_fallback": {
+      "hists": [
+       "trk_5040/obs"
+      ],
+      "divide_by": 754.0
+     },
+     "shape": {
+      "model": "fit",
+      "function": "chebychev",
+      "order": 2,
+      "binned": true,
+      "sparse_fallback": {
+       "min_filled_fraction": 0.75,
+       "model": "uniform"
+      },
+      "hists": [
+       "trk_4040/obs",
+       "trk_5040/obs"
+      ],
+      "combine": "sum"
+     }
+    },
+    {
+     "sample": "rpc_ext",
+     "shape": {
+      "model": "fit",
+      "function": "chebychev",
+      "order": 1,
+      "binned": true,
+      "sparse_fallback": {
+       "min_filled_fraction": 0.75,
+       "model": "uniform"
+      }
+     }
+    },
+    {
+     "sample": "rpc_int",
+     "shape": {
+      "model": "fit",
+      "function": "chebychev",
+      "order": 2,
+      "binned": true,
+      "sparse_fallback": {
+       "min_filled_fraction": 0.75,
+       "model": "uniform"
+      }
+     }
+    },
+    {
+     "sample": "pbar",
+     "shape": {
+      "model": "fit",
+      "function": "chebychev",
+      "order": 1,
+      "binned": true,
+      "sparse_fallback": {
+       "min_filled_fraction": 0.75,
+       "model": "uniform"
+      }
+     }
+    },
+    {
+     "sample": "rmc_ext_0n",
+     "variations": [
+      {
+       "name": "RMCPower",
+       "systematic": "RMCPower",
+       "sets": [
+        4040
+       ],
+       "mode": "shape_only"
+      }
+     ],
+     "shape": {
+      "model": "fit",
+      "function": "endpoint",
+      "order": 1,
+      "binned": true
+     }
+    },
+    {
+     "sample": "rmc_ext_1n",
+     "shape": {
+      "model": "fit",
+      "function": "exp_poly",
+      "order": 2,
+      "binned": true
+     }
+    },
+    {
+     "sample": "rmc_int_0n",
+     "variations": [
+      {
+       "name": "RMCPower",
+       "systematic": "RMCPower",
+       "sets": [
+        4040
+       ],
+       "mode": "shape_only"
+      }
+     ],
+     "shape": {
+      "model": "fit",
+      "function": "endpoint",
+      "order": 1,
+      "binned": true
+     }
+    },
+    {
+     "sample": "rmc_int_1n",
+     "shape": {
+      "model": "fit",
+      "function": "exp_poly",
+      "order": 2,
+      "binned": true
+     }
+    }
+   ]
+  }
+ ],
+ "rate_params": [
+  {
+   "name": "rmcNorm",
+   "processes": "rmc*",
+   "init": 1.0,
+   "range": [
+    0.0,
+    10.0
+   ],
+   "frozen": false
+  }
+ ],
+ "scale_params": {
+  "processes": "*",
+  "range": [
+   0.0,
+   100.0
+  ],
+  "frozen": true
+ },
+ "groups": {
+  "mcstat": "mcstat_*"
+ },
+ "uncertainties": {
+  "lnN": [
+   {
+    "name": "lumi",
+    "kappa": 1.1,
+    "processes": [
+     "!cosmic*",
+     "!rmc*"
+    ],
+    "group": "rate"
+   },
+   {
+    "name": "csmN",
+    "kappa": 1.2,
+    "processes": "cosmic*",
+    "group": "rate"
+   },
+   {
+    "name": "dioN",
+    "kappa": 1.025,
+    "processes": "dio*",
+    "group": "rate"
+   },
+   {
+    "name": "rpcN",
+    "kappa": 1.27,
+    "processes": "rpc*",
+    "group": "rate"
+   },
+   {
+    "name": "pbrN",
+    "kappa": 2.0,
+    "processes": "pbar*",
+    "group": "rate"
+   },
+   {
+    "name": "intN",
+    "kappa": 1.045,
+    "processes": "*_int*",
+    "group": "rate"
+   }
+  ],
+  "mc_stats": false,
+  "unconstrained": [
+   "RMCPower"
+  ]
+ }
+}
