@@ -15,7 +15,7 @@ SERIES = ("pull_mean", "pull_width", "r_bias", "r_median", "pull_fit_mean", "pul
 
 @study
 def bias_scan(model, workdir, injected="0,1,2,5", fit_model="", toys=100, seed=123456, r_range=None, err_mode="asymmetric",
-              gen_params="", fit_params="", gen_args="", fit_args="", extra_args="", freeze="", timeout=300, skip_bad_fits=2,
+              gen_params="", fit_params="", gen_args="", fit_args="", extra_args="", freeze="", timeout=300, skip_bad_fits=0,
               poi="", other_pois="fix", jobs=1):
     """Bias test (`bias_test`) at each injected signal strength of the comma list `injected`, `jobs` points at a time.
 

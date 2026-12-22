@@ -46,7 +46,7 @@ def pull_summary(tree, r_true, err_mode="asymmetric", good_status=(0,)):
 
 @study
 def bias_test(model, workdir, fit_model="", toys=100, seed=123456, expect_signal=0., r_range=None, err_mode="asymmetric",
-              gen_params="", fit_params="", gen_args="", fit_args="", extra_args="", freeze="", timeout=300, skip_bad_fits=2,
+              gen_params="", fit_params="", gen_args="", fit_args="", extra_args="", freeze="", timeout=300, skip_bad_fits=0,
               poi="", other_pois="fix"):
     """Generate `toys` toys from `model` (at `expect_signal`), fit them with `fit_model` (default: the same model).
 

@@ -66,8 +66,8 @@ metadata: `pull_mean`, `pull_width` (RMS), `pull_median`, `pull_fit_mean[_err]`,
 `r_q84`, `r_q025`, `r_q975`, `r_mean`, `r_bias`, `r_median_bias_sigma68`, and the counts `n_toys`, `n_good` (pulls), `n_skipped`,
 `n_bad_err`, `n_r_at_bound`. The selections are the macro's:
 
-- `skip_bad_fits` 0 = all fits, 1 = also drop fits whose lower and upper errors differ by more than a factor 2, 2 (default)
-  = also drop fits with a non-zero fit status;
+- `skip_bad_fits` 0 (default, as mumep_ana) = all fits, 1 = also drop fits whose lower and upper errors differ by more than a
+  factor 2, 2 = also drop fits with a non-zero fit status;
 - the pull uses the error on the side facing the true value (`err_mode`: `asymmetric`, `symmetric`, `hi`, `lo`); a toy whose
   error there is not positive/finite, or reaches the fit-range limit, stays in the r distribution but not in the pull.
 

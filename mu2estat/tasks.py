@@ -203,7 +203,7 @@ TASKS = {t.name: t for t in (
               _p("gen_args", "extra Combine arguments of the generation", "text", ""), _p("fit_args", "extra Combine arguments of the fit", "text", ""),
               _p("extra_args", "extra Combine arguments of both the generation and the fit (after gen_args/fit_args); "
                  "also accepted as 'combine_args'", "text", ""),
-              FREEZE, TIMEOUT, _p("skip_bad_fits", "0 = use all fits, 1 = also drop fits with asymmetric errors (ratio > 2), 2 = also drop failed fits (as mumep_ana's plot_combine_fits.C)", "int", 2, minimum=0, maximum=2),
+              FREEZE, TIMEOUT, _p("skip_bad_fits", "0 = use all fits, 1 = also drop fits with asymmetric errors (ratio > 2), 2 = also drop failed fits (as mumep_ana's plot_combine_fits.C)", "int", 0, minimum=0, maximum=2),
               POI, OTHER_POIS),
              ("pull_mean", "pull_width", "pull_mean_err", "pull_width_err", "r_bias", "r_mean", "n_good", "n_toys", "pull_median", "pull_fit_mean",
               "pull_fit_mean_err", "pull_fit_width", "pull_fit_width_err", "r_median", "r_q16", "r_q84")),
@@ -217,7 +217,7 @@ TASKS = {t.name: t for t in (
               _p("gen_params", "--setParameters of the generation", "text", ""), _p("fit_params", "--setParameters of the fit", "text", ""),
               _p("gen_args", "extra Combine arguments of the generation", "text", ""), _p("fit_args", "extra Combine arguments of the fit", "text", ""),
               _p("extra_args", "extra Combine arguments of both the generation and the fit; also accepted as 'combine_args'", "text", ""),
-              FREEZE, TIMEOUT, _p("skip_bad_fits", "0 = use all fits, 1 = also drop fits with asymmetric errors (ratio > 2), 2 = also drop failed fits (as mumep_ana's plot_combine_fits.C)", "int", 2, minimum=0, maximum=2),
+              FREEZE, TIMEOUT, _p("skip_bad_fits", "0 = use all fits, 1 = also drop fits with asymmetric errors (ratio > 2), 2 = also drop failed fits (as mumep_ana's plot_combine_fits.C)", "int", 0, minimum=0, maximum=2),
               POI, OTHER_POIS, TOYS_JOBS),
              ("max_abs_pull_mean", "max_abs_r_bias", "max_pull_width_dev", "n_points", "n_failed")),
     TaskSpec("envelope_scan", "Signal-strength likelihood scans for each function of a discretely profiled envelope and the profiled index.",
