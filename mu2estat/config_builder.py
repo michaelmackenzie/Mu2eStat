@@ -1726,13 +1726,11 @@ def make_model(config, **overrides):
     return _make_model(cfg, ov, overrides, toys=_toy_data(cfg, ov, overrides))
 
 
-def _make_model(cfg, ov, overrides, envelope=True, read_data=True, toys=None):
-    """make_model for a loaded config and parsed overrides. envelope=False leaves out the envelope processes and
-    read_data=False the data of every channel (the pass that draws the toy data)."""
+def sample_parts(cfg, ov, hist_dir=""):
+    """(enabled, parts, details) of a loaded config and parsed overrides: {sample: enabled}, {sample: [(Mu2eEvtAnaFile,
+    weight)]} (the weight of every file is its normalization times the sample's scale factor) and {sample: normalization
+    detail}, for the enabled samples. Reads the Norm trees; raises ConfigError (nothing is estimated for a missing count)."""
     import mu2ecombine as mc
-
-    hist_dir = ov["hist_dir"] if ov["hist_dir"] is not None else cfg.get("hist_dir", "")
-    hist_dir = os.path.expandvars(os.path.expanduser(hist_dir)) if hist_dir else ""
 
     # samples: enabled ones, with their file objects, per-part weights and total scale factor
     enabled, parts, details = {s["name"]: ov["enable"].get(s["name"], s.get("enabled", True)) for s in cfg["samples"]}, {}, {}
@@ -1754,6 +1752,18 @@ def _make_model(cfg, ov, overrides, envelope=True, read_data=True, toys=None):
             factor *= ov["livetime_scale"]
         parts[name] = [(f, w * factor) for f, w in weights]
         details[name]["factor"] = factor
+    return enabled, parts, details
+
+
+def _make_model(cfg, ov, overrides, envelope=True, read_data=True, toys=None):
+    """make_model for a loaded config and parsed overrides. envelope=False leaves out the envelope processes and
+    read_data=False the data of every channel (the pass that draws the toy data)."""
+    import mu2ecombine as mc
+
+    hist_dir = ov["hist_dir"] if ov["hist_dir"] is not None else cfg.get("hist_dir", "")
+    hist_dir = os.path.expandvars(os.path.expanduser(hist_dir)) if hist_dir else ""
+
+    enabled, parts, details = sample_parts(cfg, ov, hist_dir)
 
     def summed(name, getter, label):
         total = None

@@ -59,7 +59,10 @@ _WEIGHT = "weight"
 _ALLOWED_NAMES = {"abs", "fabs", "sqrt", "log", "log10", "exp", "pow", "min", "max", "sin", "cos", "tan", "atan", "atan2",
                   "floor", "ceil", "isnan", "isinf", "std", "true", "false", "float", "double", "int", "long", "unsigned",
                   "bool", "static_cast", "sinh", "cosh", "tanh", "fmod", "round", "TMath", "Abs", "Sqrt", "Log", "Log10",
-                  "Exp", "Power", "Min", "Max", "Sin", "Cos", "Tan", "ATan2", "Floor", "Ceil", "Pi", "TwoPi", "pi"}
+                  "Exp", "Power", "Min", "Max", "Sin", "Cos", "Tan", "ATan2", "Floor", "Ceil", "Pi", "TwoPi", "pi",
+                  # ROOT::VecOps helpers for the array (std::vector) branches, e.g. Sum(trk_upstream_dts >= 40 && trk_upstream_dts <= 110) == 0
+                  "Sum", "Any", "All", "Mean", "Var", "StdDev", "ArgMax", "ArgMin", "Where", "Sort", "Reverse", "Take", "Nonzero",
+                  "Concatenate", "Intersect", "Unique", "Product", "DeltaR", "InvariantMass"}
 
 
 class RefillError(ValueError):
