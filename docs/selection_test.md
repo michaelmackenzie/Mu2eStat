@@ -9,8 +9,12 @@ model of the existing config is built from the new set and run through `limits`.
 
 For every input histogram file `ConvAna.<func>.<dataset>.m<mode>.root` and every spec `{in_set, out_set, cut}`:
 
-* the output file (same name and relative path in the output directory) is a **copy** of the input, so every other
-  directory and `Ana/data/Norm` are unchanged, plus:
+* the output file (same name and relative path in the output directory) is, with `keep="all"` (the default of
+  `refill.refill` and of the standalone use), a **copy** of the input, so every other directory and `Ana/data/Norm` are
+  unchanged; with `keep="minimal"` (the default of the task `selection_test`) it holds only `Ana/data` (the Norm tree),
+  `Ana/sets` and `Ana/selection_config`, the histogram directories listed in `keep_sets` (names such as `trk_10` or
+  set ids) and, for the task, the directories the config reads, plus the new items below. Minimal files are a small
+  fraction of the input size (the trees and unused sets are not copied). Always written:
 * `Ana/Hist/trk_<out_set>/`: the histograms of the table below, re-filled from the entries of `trs_<in_set>/tree` that
   pass `cut`, with the tree `weight`, the binning and bin labels of `trk_<in_set>`, under/overflow included;
 * `Ana/Hist/trs_<out_set>/tree`: the selected entries (all branches), so refills can be chained and the tree can be used
@@ -39,14 +43,61 @@ The array branches are kept in the re-filled tree, so refills can be chained. Hi
 existed do not have them (an unknown branch is an error; use the scalar nearest-partner branches there, which cannot express
 a window on every partner). The task `optimize_selection` writes its cuts in this form ([optimize.md](optimize.md)).
 
+## Keep modes
+
+A re-filled copy of a multi-GB Mu2eEvtAna file is mostly dead weight for the limit: the model reads a handful of histogram
+directories and the Norm tree. `refill(..., keep=)` chooses what the output holds:
+
+| `keep` | output file |
+|---|---|
+| `"all"` (default of `refill`) | byte copy of the input + the new sets (as above) |
+| `"minimal"` (default of `selection_test`) | a **new** file with only: every object under `Ana/data` (`Norm`, `evtana`, ...), the TNamed records `Ana/sets` and `Ana/selection_config`, the new `trk_<out>/`, `trs_<out>/tree` and `Ana/refill_<out>`, and the `Ana/Hist` directories of `keep_sets` |
+
+`keep_sets` (minimal only; an error with `"all"`) is a list of directory names (`"trk_10"`) or set ids (`75`: every
+`trk_/trs_/sys_/evt_/crv_75` that exists, at least one must). An entry that matches no directory of the file is an error, and
+so is a `keep_sets` with `keep="all"`; entries naming the new sets are ignored (the refill makes them). It may also be a dict
+`{input file: list}` for per-file lists. The directory structure is preserved; histograms are written as they are and
+trees are copied with `CloneTree`; the new file uses the compression of the input.
+
+`selection_test` derives the directories from the config itself: `config_builder.config_hist_dirs(cfg, overrides)` gives,
+per sample, the `Ana/Hist` directories that building the model reads from that sample's files: the process histogram, `shape.hists`,
+the `tail` truth and response, `rate.from` and `rate.scale_from`, `rate_fallback`, variation `up`/`down` paths and the
+`sys_<set>` of the systematics, and data fed from a sample; after the overrides (`tail.<ch>.<p>=0`, `shape_hists.*`,
+`enable.<sample>=0`, `prior.<name>=off` ...). Each input file keeps the union over the samples that use it, plus the task's
+`keep_sets` (extra names or ids, comma separated). A reference whose directory cannot be derived (no `<kind>_<set>/` prefix) or
+a histogram path anywhere in the config that the walk did not account for is an **error**, never silently dropped (use
+`keep=all` then). `sys_<set>` of a re-filled set (`copy_variations`) is read from the input and written as `sys_<out>`.
+The Norm tree reader (`Mu2eEvtAnaFile.norm`), `config_builder` and `mu2ecombine` read minimal files like full ones; the limits
+are identical (tested bin by bin and on the limits). The savings are the input's size minus a few directories: for the
+Run 1A-like bi test (set 75), the signal file is 20 MB instead of 200+ MB (see the table in the PR notes).
+
+## Several cuts in one pass
+
+`refill.refill_multi(files, plans, base_dir)` takes a list of plans `{outdir, specs, [copy_variations], [keep],
+[keep_sets]}` and reads each input file once: the cuts of all plans are columns of **one RDataFrame** per input tree (JIT
+once), the selected trees are lazy snapshots of the same loop, and the histogram inputs one `AsNumpy`. Each plan still gets its
+own output files under its own `outdir` (so the per-candidate model directories stay independent, and a candidate's file
+holds only its own set); the result of every plan is bin-identical to `refill()` with that plan alone. The template
+histograms are read once per input and the entries/sum of weights are booked in the same loop.
+`selection_test.check_candidates(model, [{workdir, cut}, ...], in_set, out_set, jobs=2)` uses it for the check stage of
+`optimize_selection`: one refill pass, then the models and limits of up to `jobs` candidates at a time, each in its own
+process with one thread (`OPENBLAS_NUM_THREADS=1`); `jobs` is capped at 8 (keep it small: the machine rules of the
+repository allow 20 cores in total). The result of each candidate is the one `selection_test` gives for it alone (the same
+`result.json` in `<workdir>`), identical for `jobs=1` and `jobs>1`.
+
 ## Python
 
 ```python
 from mu2estat import refill
 reports = refill.refill(files, "refilled/", [{"in_set": 75, "out_set": 175, "cut": "trk_t0 > 700"}],
-                        base_dir=hist_dir)            # base_dir keeps the relative layout of the files
+                        base_dir=hist_dir,            # base_dir keeps the relative layout of the files
+                        keep="minimal", keep_sets=["trk_10"])   # default keep="all": full copy
 refill.compare_sets(files[0], 75, reports[0]["output"], 175)      # bin-by-bin comparison of the shared histograms
 ```
+
+Several cuts in one pass: `refill.refill_multi(files, plans, base_dir=...)` takes a list of plans (`outdir`, `specs`, `keep`,
+`keep_sets`, `copy_variations`) and fills all of them in one event loop per input file (the cuts are columns of one
+RDataFrame); the results are those of separate `refill` calls.
 
 ## Task `selection_test`
 
@@ -64,7 +115,8 @@ python -m mu2estat run selection_test --model cfg.json --out work \
 ```
 
 The same parameters go through the MCP `run_task` tool (`task=selection_test`) and the Mu2eBO kit; the limit options are
-those of `limits` (`cl`, `data`, `mask_channels`, `extra_args`, ...). `overrides` are config-builder overrides
+those of `limits` (`cl`, `data`, `mask_channels`, `extra_args`, ...); `keep` (`minimal`, default, or `all`) and `keep_sets` (extra
+directories to keep, e.g. `trk_12,evt_75`) select the contents of the re-filled files (see [Keep modes](#keep-modes)). `overrides` are config-builder overrides
 (`key=value key=value`; `hist_dir` selects the directory of the original files). The result metadata has the limits
 (`limit_exp_0`, ...), and per sample and out_set `entries_in_/entries_out_/sumw_in_/sumw_out_/n_in_/n_out_/eff_<sample>_<out_set>`
 (tree entries, sum of weights, normalized events before and after the cut, efficiency) and `yield_<channel>_<process>`
@@ -139,3 +191,12 @@ those of `limits` (`cl`, `data`, `mask_channels`, `extra_args`, ...). `overrides
 | `MC_PDG_0` | `trk_mc_pdg` |  |
 | `MC_PDG_1` | `fabs(trk_mc_pdg)` |  |
 | `MC_PSig` | `(trk_momerr > 0.) ? trk_mc_dp / trk_momerr : -999.` |  |
+
+## Several candidates: `check_candidates`
+
+`mu2estat.studies.selection_test.check_candidates(model, candidates, in_set, out_set, jobs=2, ...)` tests several cuts of the
+same set: `candidates` is a list of `{workdir, cut}`. The sample files are re-filled for all candidates together (one event
+loop and one JIT compilation per input file, minimal output files by default), then the models are built and the limits
+run for `jobs` candidates at a time, each in its own process with one thread (`jobs` default 2, at most 8). It returns one
+result per candidate, identical to what `selection_test` gives for that cut alone (also in `<workdir>/result.json`). The
+task `optimize_selection` uses it for `check_top_n` (parameter `jobs`, [optimize.md](optimize.md)).

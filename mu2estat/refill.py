@@ -11,7 +11,13 @@ every histogram of the set was filled with. `refill()` copies each file to the o
   * `trs_<out_set>/tree`: the selected entries (so refills can be chained);
   * `Ana/refill_<out_set>` (TNamed): the provenance (in_set, cut, source file).
 
-Everything else, `Ana/data/Norm` included, stays as in the input file (the output is a copy of it). The cut is a C++
+With `keep="all"` (the default of `refill`) the output is a byte copy of the input plus these additions: everything else,
+`Ana/data/Norm` included, stays as in the input file. With `keep="minimal"` it is a new file that holds only `Ana/data/*`
+(the Norm tree and the other trees there), the TNamed records `Ana/sets` and `Ana/selection_config`, the new sets with their
+`Ana/refill_<out_set>`, and the `Ana/Hist` directories listed in `keep_sets` (names or set ids): the check stage of
+`selection_test` derives that list from the config (`config_builder.config_hist_dirs`). `refill_multi` refills the same files
+for several plans at once: all the cuts of all plans are computed in one event loop per input tree.
+The cut is a C++
 expression of the tree branch names (the TTreeFormula syntax of the old selection_test.py works unchanged); it is
 combined with the set's own selection, which is already applied in the tree. The cut is checked against the branches of
 the tree before any event is read. Nothing here has defaults for physics quantities: a tree without a `weight` branch is

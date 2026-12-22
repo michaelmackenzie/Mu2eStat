@@ -95,9 +95,11 @@ The same parameters go through the MCP `run_task` tool and the Mu2eBO kit. Metri
 `b`, `eff`, `fom_baseline`, `n_candidates` (of the best candidate), with `check_top_n` also `limit_exp_0_c<rank>`,
 `best_limit_exp_0`, `limit_exp_0`.
 
-**`check_top_n`** (default 0) refills the sample files for each of the best N candidates (`selection_test`: re-fill of the
-histograms from the trees, model of the config, Asimov limit) into `<out>/check_c<rank>/`; a candidate takes about a minute
-for small files (JIT start-up plus a copy of every file), much more for GB files, so keep N small. The refill uses a free
+**`check_top_n`** (default 0) checks the best N candidates with `selection_test` (re-fill of the histograms from the trees,
+model of the config, Asimov limit) into `<out>/check_c<rank>/`. The sample files are re-filled for all N candidates in one
+pass (one event loop per input file) into minimal files (only the Norm tree, the set records, the new sets and the
+directories the config reads: a small fraction of the input size), and the models and limits run `jobs` at a time
+(default 2, at most 8; one process and one Combine thread each). Keep the total core budget in mind when raising `jobs`. The refill uses a free
 set number (`check_out_set`, default the first unused from 5000). The ranking of the optimizer is by the test figure of
 merit; the limits of the checks are the final judge (the figure of merit counts only the signal region window).
 

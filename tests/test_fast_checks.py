@@ -154,7 +154,7 @@ class KeepModes(unittest.TestCase):
         self.assertEqual(set(got), {
             "Ana", "Ana/sets", "Ana/selection_config", "Ana/refill_140",
             "Ana/data", "Ana/data/Norm", "Ana/data/evtana",
-            "Ana/Hist", "Ana/Hist/trk_10", "Ana/Hist/trk_10/MC_GenE",
+            "Ana/Hist", "Ana/Hist/trk_10", "Ana/Hist/trk_10/MC_GenE", "Ana/Hist/trk_10/dP",
             "Ana/Hist/trk_140", "Ana/Hist/trs_140", "Ana/Hist/trs_140/tree",
             *{f"Ana/Hist/trk_140/{h}" for h in rep[0]["sets"][0]["refilled"]}})
         self.assertEqual(rep[0]["kept_dirs"], ["trk_10"])
