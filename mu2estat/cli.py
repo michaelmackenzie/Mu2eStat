@@ -1,4 +1,4 @@
-"""Command line: python -m mu2estat {list,describe,env,build,run,describe-config,validate-config,serve}.
+"""Command line: python -m mu2estat {list,describe,env,build,run,describe-config,validate-config,fit-process,compare-models,serve}.
 
 Every command that does work can write the result contract as JSON (--json); the exit status is 0 for status 'success'
 and 1 otherwise, so a workflow can use either. The MCP server (mcp_server.py, `serve`) wraps the same commands.
@@ -175,6 +175,51 @@ def cmd_validate_config(args):
     return 0 if rep["ok"] else 1
 
 
+def _overrides(items):
+    out = {}
+    for item in items or ():
+        if "=" not in item:
+            raise ValueError(f"override {item!r} is not of the form key=value")
+        k, v = item.split("=", 1)
+        out[k.strip()] = v.strip()
+    return out
+
+
+def do_fit_process(config, channel, process, out, overrides=None, reference=None):
+    """fit_process of the config builder as a result contract: the fit status, the figures (files) and the treatment."""
+    from . import config_builder
+    out = os.path.abspath(out)
+    os.makedirs(out, exist_ok=True)
+    try:
+        rep = config_builder.fit_process(os.path.abspath(config), channel, process, outdir=out, reference=reference,
+                                         **(overrides or {}))
+    except config_builder.ConfigError as e:
+        return result("error", str(e))
+    fit = rep.get("fit") or {}
+    msg = f"{channel}/{process}: {rep['kind']}, rate {rep['rate']:.6g}" if rep.get("rate") is not None else f"{channel}/{process}"
+    if fit:
+        msg += f"; {fit.get('function')} fit {fit.get('fit_status')}, chi2/ndf {fit.get('chi2')}/{fit.get('ndf')}"
+    flat = {k: v for k, v in (("function", fit.get("function")), ("fit_status", fit.get("fit_status")), ("chi2", fit.get("chi2")),
+                              ("ndf", fit.get("ndf")), ("at_limit", fit.get("at_limit"))) if v is not None}
+    path = os.path.join(out, "fit_process.json")
+    runner.write_json(path, result("success", msg, files=rep.get("figures", []), **rep, **flat))
+    return result("success", msg, files=[path] + rep.get("figures", []), **rep, **flat)
+
+
+def cmd_fit_process(args):
+    try:
+        ov = _overrides(args.param)
+    except ValueError as e:
+        return _emit(result("error", str(e)), args.json)
+    return _emit(do_fit_process(args.config, args.channel, args.process, args.out, ov, args.reference), args.json)
+
+
+def cmd_compare_models(args):
+    params = {"other": args.b, "rel_tol": args.rel_tol, "abs_tol": args.abs_tol, "max_listed": args.max_listed}
+    res = run_task("compare_models", args.a, args.out or os.path.join(os.getcwd(), "mu2estat_compare_models"), params)
+    return _emit(res, args.json, quiet=args.quiet)       # 0 once the comparison ran; `identical` is in the metadata
+
+
 def cmd_serve(args):
     from .mcp_server import main as serve
     return serve(["--transport", args.transport, "--host", args.host, "--port", str(args.port)])
@@ -221,6 +266,26 @@ def make_parser():
     s.add_argument("overrides", nargs="*", help="key=value overrides to check, e.g. scale.cosmics=1.2")
     s.add_argument("--json", metavar="PATH", help="write {ok, problems, message} here instead of printing")
     s.set_defaults(func=cmd_validate_config)
+    s = sub.add_parser("fit-process", help="build one process of one channel of a config alone (shape fit + figures), to debug a shape choice")
+    s.add_argument("config", help="config_builder JSON file (schema /2)")
+    s.add_argument("channel")
+    s.add_argument("process")
+    s.add_argument("--param", action="append", metavar="KEY=VALUE",
+                   help="config override (repeatable), e.g. function.cosmic=chebychev order.cosmic=3 hist_dir=...")
+    s.add_argument("--reference", metavar="MODEL_DIR", help="a model built from the same config: compare the fit with its model.json")
+    s.add_argument("--out", required=True, help="output directory (figures/ and fit_process.json)")
+    s.add_argument("--json", help="write the result contract to this file")
+    s.set_defaults(func=cmd_fit_process)
+    s = sub.add_parser("compare-models", help="compare two written models: cards, rates, fits, shapes bin by bin, workspace parameters")
+    s.add_argument("a", help="model directory A")
+    s.add_argument("b", help="model directory B")
+    s.add_argument("--rel-tol", type=float, default=1e-6, help="relative tolerance (default 1e-6)")
+    s.add_argument("--abs-tol", type=float, default=1e-12, help="absolute tolerance (default 1e-12)")
+    s.add_argument("--max-listed", type=int, default=8, help="differences listed per section in compare.json")
+    s.add_argument("--out", help="work directory for compare.json (default: ./mu2estat_compare_models)")
+    s.add_argument("--json", help="write the result contract to this file")
+    s.add_argument("--quiet", action="store_true")
+    s.set_defaults(func=cmd_compare_models)
     s = sub.add_parser("serve", help="start the MCP server (stdio by default; needs fastmcp)")
     s.add_argument("--transport", choices=("stdio", "http", "streamable-http"), default="stdio")
     s.add_argument("--host", default="127.0.0.1")

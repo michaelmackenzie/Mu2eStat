@@ -1450,6 +1450,17 @@ def describe_config(config):
                 knobs.append(_knob(f"shape_hists.{key}", "str", ",".join(sh["hists"]) if sh.get("hists") else None,
                                    "comma-separated histograms the shape comes from (summed; the rate stays the process "
                                    "histogram)", touches))
+                knobs.append(_knob(f"shape_combine.{key}", "str", sh.get("combine"), "how several shape histograms are combined: "
+                                   "sum (raw sum) or unit (each normalized to unit area); 'weights' are set in the config",
+                                   touches, choices=list(COMBINES[:2])))
+                knobs.append(_knob(f"params.{key}", "str", None, "parameters of the fitted function: name=value (fixed) or "
+                                   "name=init,lo,hi (floating), separated by ';'; e.g. 'mean=105;sigma=0.3,0.1,1'", touches))
+                if "rate" in p:
+                    r_ = p["rate"]
+                    knobs.append(_knob(f"rate_from.{key}", "bool", True, f"the rate is the transfer factor times the window integral "
+                                       f"of {', '.join(r_['from'])} (0: the process histogram's own integral)", touches))
+                    knobs.append(_knob(f"rate_scale.{key}", "float", r_.get("scale"), "explicit transfer factor of the control-region "
+                                       "rate (replaces `scale` / `scale_from`)", touches))
                 if "tail" in p:
                     t = p["tail"]
                     knobs.append(_knob(f"tail.{key}", "bool", True, f"the DIO-like tail above {t['start']:g} comes from the "
@@ -2512,6 +2523,73 @@ def build(outdir, config="", **overrides):
     with open(os.path.join(outdir, "config_builder.json"), "w") as f:
         json.dump(info, f, indent=2, default=str)
     return outdir
+
+
+def fit_process(config, channel, process, outdir=None, reference=None, **overrides):
+    """Build one process of one channel of a config alone (its shape fit and variation refits, or its template or envelope)
+    with the flat overrides, to develop or debug a shape choice: reads the histograms, builds no model and writes no card.
+    Returns {channel, process, kind, rate, mc_rel_error, treatment, fit | components | envelope, figures, overrides}: `treatment`
+    is what the builder did with the process (config_builder.json's entry), `fit` the fit status of mu2ecombine (function,
+    fit_status, chi2, ndf, params, at_limit, fit_range). The figures (the fit, linear and log; a template; an envelope) go to
+    `outdir`/figures if outdir is given. `reference`: a model directory built from the same config; the result then holds
+    `reference` = {fit/chi2 agreement with its model.json, parameters compared, max relative differences}."""
+    model, info = make_model(config, **overrides)
+    if channel not in model.channels:
+        raise ConfigError(f"no channel {channel!r} (channels: {', '.join(model.channels)})")
+    if process not in model.channels[channel].processes:
+        raise ConfigError(f"channel {channel!r} has no process {process!r} (processes: {', '.join(model.channels[channel].processes)})")
+    figdir = os.path.join(outdir, "figures") if outdir else None
+    r = model.fit_process(channel, process, figdir=figdir)
+    out = dict(channel=channel, process=process, kind=_kind(model, channel, process, r), rate=r.card_rates.get(process),
+               mc_rel_error=r.mc_rel.get(process), treatment=info["channels"][channel].get("treatment", {}).get(process),
+               overrides=info["overrides"])
+    if process in r.fits:
+        out["fit"] = r.fits[process].info
+    if process in r.components:
+        out["components"] = {axis: fit.info for axis, fit in r.components[process].items()}
+    if process in r.envelope_info:
+        e = r.envelope_info[process]
+        out["envelope"] = {k: v for k, v in e.items() if k != "tested"}
+    if figdir and os.path.isdir(figdir):
+        out["figures"] = sorted(os.path.join(figdir, f) for f in os.listdir(figdir)
+                                if f.startswith(f"{channel}_{process}_") and f.endswith(".png"))
+    if reference:
+        out["reference"] = _compare_reference(reference, channel, process, out)
+    return out
+
+
+def _kind(model, channel, process, r):
+    from mu2ecombine import Envelope, Fit, Product
+    shape = model.channels[channel].processes[process].shape
+    if isinstance(shape, Fit):
+        return "fit-binned" if shape.binned else "fit"
+    return "envelope" if isinstance(shape, Envelope) else "product" if isinstance(shape, Product) else "template"
+
+
+def _compare_reference(reference, channel, process, out):
+    """Agreement of a fit_process result with the model.json of a model built from the same config."""
+    try:
+        with open(os.path.join(reference, "model.json")) as f:
+            w = json.load(f)["channels"][channel]["processes"][process]
+    except (OSError, ValueError, KeyError) as e:
+        return dict(compared=False, reason=f"no {channel}/{process} in {reference}/model.json ({type(e).__name__})")
+    rep = dict(compared=True, rate=[out["rate"], w.get("rate")])
+    if out["rate"] and w.get("rate"):
+        rep["rate_rel_diff"] = abs(out["rate"] - w["rate"]) / max(abs(out["rate"]), abs(w["rate"]))
+    fa, fb = out.get("fit"), w.get("fit")
+    if fa and fb:
+        pa, pb = fa.get("params") or {}, fb.get("params") or {}
+        rels = {k: abs(pa[k] - pb[k]) / max(abs(pa[k]), abs(pb[k]), 1e-12) for k in pa if k in pb
+                and isinstance(pa[k], (int, float)) and isinstance(pb[k], (int, float))}
+        rep.update(same_function=fa.get("function") == fb.get("function"), same_status=fa.get("fit_status") == fb.get("fit_status"),
+                   same_range=fa.get("fit_range") == fb.get("fit_range"), params_compared=len(rels),
+                   max_param_rel_diff=max(rels.values(), default=0.),
+                   chi2=[fa.get("chi2"), fb.get("chi2")],
+                   chi2_rel_diff=(abs(fa["chi2"] - fb["chi2"]) / max(abs(fa["chi2"]), abs(fb["chi2"]), 1e-12)
+                                  if fa.get("chi2") is not None and fb.get("chi2") is not None else None))
+    elif bool(fa) != bool(fb):
+        rep["fit"] = f"only in {'this fit' if fa else 'the reference model'}"
+    return rep
 
 
 def main(argv=None):

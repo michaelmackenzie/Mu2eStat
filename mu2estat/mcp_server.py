@@ -32,6 +32,9 @@ server) -> a model builder -> tasks that run Combine on the model.
   describe_config(config) lists
   its samples and the override knobs (scale.<sample>, lnN.<name>, ...) and validate_config(config, overrides) checks a
   config and overrides before any run (no ROOT needed).
+  fit_process(config, channel, process, overrides) builds ONE process alone (shape fit + figures) to debug a shape choice;
+  compare_models(a, b) compares two written models (cards, rates, fits, shapes bin by bin, workspace parameters).
+  A counting block in the config also writes the cut-and-count model to <model>/cc (a model directory like any other).
 - Tasks (list_tasks, describe_task) take a model (a model directory with combined.txt, a datacard or a workspace) or a
   builder to build it first. run_task returns {status, files, message, metadata}; metrics are flat in metadata.
 - Conventions: limits are on the signal strength r unless the builder defines other POIs; default CL is 0.90
@@ -315,12 +318,46 @@ def validate_config(config, overrides=None):
     return config_builder.validate_report(os.path.abspath(os.path.expanduser(config)), overrides or {})
 
 
+def fit_process(config, channel, process, overrides=None, reference=None, out_dir=None, overwrite=False, timeout=600):
+    """Build ONE process of one channel of a config_builder JSON file (schema /2) alone, to develop or debug its shape: a fitted
+    shape is fit (and its variations refit), a template built, an envelope fit. `overrides` are the flat override keys of the
+    config (describe_config lists them), e.g. {"function.set_75.cosmic": "chebychev", "order.set_75.cosmic": 3,
+    "hist_dir": "/path/to/hists"}. Returns {status, files, message, metadata}: the figures (fit, linear and log) are the files; metadata holds
+    kind, rate, mc_rel_error, treatment (what the builder did with the process), fit (function, fit_status, chi2, ndf,
+    params, at_limit, fit_range) or envelope, and the figure paths. `reference`: a model directory built from the same
+    config: metadata.reference then says whether the fit reproduces its model.json (parameters, chi2). No model is written."""
+    out, err = resolve_out_dir(out_dir, "fit_process", overwrite)
+    if err:
+        return result("error", err)
+    cfg = os.path.abspath(os.path.expanduser(str(config)))
+    if not os.path.isfile(cfg):
+        return result("error", f"config not found: {cfg}")
+    args = ["fit-process", cfg, str(channel), str(process), "--out", out] + _kv("--param", overrides)
+    if reference:
+        args += ["--reference", os.path.abspath(os.path.expanduser(str(reference)))]
+    return _run_cli(args, os.path.join(out + ".meta", "fit_process.json"), timeout)
+
+
+def compare_models(a, b, rel_tol=1e-6, abs_tol=1e-12, out_dir=None, overwrite=False, timeout=600):
+    """Compare two written models (model directories A and B) as the `compare_models` task: the card lines (comments and line
+    order reported separately), the rate and kind of every process, the fits, every histogram of shapes/<channel>.root bin by bin,
+    and the workspaces (variables, data sets, PDFs on a grid). Two numbers agree if |b-a| <= abs_tol + rel_tol*max(|a|,|b|).
+    metadata.identical is 1 if nothing differs beyond the tolerances; the counts and the largest relative differences are
+    flat metrics, and compare.json (a file) lists the differences."""
+    for label, m in (("a", a), ("b", b)):
+        if not m or not os.path.exists(os.path.abspath(os.path.expanduser(str(m)))):
+            return result("error", f"model {label} not found: {m}")
+    return run_task("compare_models", model=a, params={"other": os.path.abspath(os.path.expanduser(str(b))), "rel_tol": rel_tol,
+                                                         "abs_tol": abs_tol}, out_dir=out_dir, overwrite=overwrite, timeout=timeout)
+
+
 def make_server():
     from fastmcp import FastMCP
     from typing import Any
     from . import kit
     mcp = FastMCP("mu2estat", instructions=INSTRUCTIONS, version=__version__)
-    for fn in (environment, list_tasks, describe_task, build_model, run_task, describe_model, describe_config, validate_config):
+    for fn in (environment, list_tasks, describe_task, build_model, run_task, describe_model, describe_config, validate_config,
+               fit_process, compare_models):
         mcp.tool(fn)
 
     # Mu2eBO contract tools (always on; see kit.py). Explicit annotations: the contract replies are JSON objects.
@@ -361,7 +398,7 @@ def make_server():
 
 
 TOOL_NAMES = ("environment", "list_tasks", "describe_task", "build_model", "run_task", "describe_model",
-              "describe_config", "validate_config",
+              "describe_config", "validate_config", "fit_process", "compare_models",
               "submit", "status", "results", "check", "describe", "cancel")
 
 
