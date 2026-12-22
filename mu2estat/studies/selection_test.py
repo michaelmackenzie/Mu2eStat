@@ -133,7 +133,7 @@ LIMIT_KEYS = ("cl", "data", "r_min", "r_max", "expect_signal", "freeze", "set_pa
 MAX_JOBS = 8                      # hard cap of the parallel model builds / limits of a check (AGENTS.md: 20 cores in total)
 
 
-def _setup(model, workdir, specs, overrides="", copy_variations=False, keep="minimal", keep_sets=""):
+def _setup(model, workdir, specs, overrides="", copy_variations=False, keep="minimal", keep_sets="", trees=True):
     """Everything that is known before the refill: the remapped config, the files, the refill plan and the directories a
     minimal file keeps. Returns a JSON-serializable dict (`plan` is the argument of `refill.refill_multi`)."""
     from .. import config_builder, refill as rf
@@ -167,7 +167,7 @@ def _setup(model, workdir, specs, overrides="", copy_variations=False, keep="min
         outputs = rf.output_paths(files, hists, base)
     except rf.RefillError as e:
         raise StudyError(str(e)) from None
-    plan = dict(outdir=hists, specs=specs, copy_variations=copy_variations, keep=keep)
+    plan = dict(outdir=hists, specs=specs, copy_variations=copy_variations, keep=keep, trees=trees)
     if keep == "minimal":
         try:
             dirs = config_builder.config_hist_dirs(new_cfg, ov)
@@ -304,10 +304,13 @@ def selection_test(model, workdir, refill="", in_set="", out_set="", cut="", ove
 
 def check_candidates(model, candidates, in_set, out_set, overrides="", jobs=2, keep="minimal", keep_sets="", overwrite=False,
                      mask_channels="", cl=0.90, data="asimov", r_min=None, r_max=None, expect_signal=0., freeze="",
-                     set_parameters="", extra_args="", timeout=300):
+                     set_parameters="", extra_args="", timeout=300, trees=False):
     """`selection_test` of several cuts of the same set in one pass: `candidates` is a list of {workdir, cut}. The sample
     files are refilled for all candidates together (one event loop per input file: the cuts are columns of one RDataFrame,
-    each candidate gets its own files in <workdir>/hists), then the models are built and the limits run for up to `jobs`
+    each candidate gets its own files in <workdir>/hists; the cuts are evaluated over the whole tree but only the entries that
+    pass at least one of them are read further; `trees=False` (default here: only the histograms feed the model) writes no
+    selected `trs_<out_set>` tree, which costs about as much as the refill itself; the statistics are always those of the
+    full input trees), then the models are built and the limits run for up to `jobs`
     candidates at a time (each in its own process, one thread each; `jobs` is capped at MAX_JOBS). Returns one result
     dict per candidate, the same as `selection_test` returns for that candidate alone (written to its result.json)."""
     from .. import refill as rf
@@ -321,7 +324,7 @@ def check_candidates(model, candidates, in_set, out_set, overrides="", jobs=2, k
         os.makedirs(wd, exist_ok=True)
         try:
             ctxs[k] = _setup(model, wd, [dict(in_set=str(in_set), out_set=str(out_set), cut=c["cut"])], overrides, False, keep,
-                             keep_sets)
+                             keep_sets, trees)
             _clean_outputs(ctxs[k])
         except StudyError as e:
             results[k] = _write_result(wd, result("error", str(e)))

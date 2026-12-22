@@ -74,8 +74,15 @@ MDC2025bi test (set 75) the files are a few percent of the input (numbers in the
 ## Several cuts in one pass
 
 `refill.refill_multi(files, plans, base_dir)` takes a list of plans `{outdir, specs, [copy_variations], [keep],
-[keep_sets]}` and reads each input file once: the cuts of all plans are columns of **one RDataFrame** per input tree (JIT
-once), the selected trees are lazy snapshots of the same loop, and the histogram inputs one `AsNumpy`. Each plan still gets its
+[keep_sets], [trees]}` and reads each input file once: the cuts of all plans are columns of **one RDataFrame** per input tree (JIT
+once). The cuts are evaluated for every entry, but only the entries that pass **at least one** of the cuts (a shared filter
+applied before everything else) are read further: the histogram inputs are one `AsNumpy` over those entries, and the selected
+trees (if wanted) are lazy snapshots of them. `trees=False` (the default of `check_candidates`, whose models read only
+histograms) writes no `trs_<out_set>` tree at all: copying the selected 81-branch trees was ~half of the check stage on a 2.8M-entry
+signal tree. The only whole-tree quantities (entries, sum of weights for the sanity check, the t0err verification) are
+booked lazily in the same loop, so memory is bounded by the surviving entries and the few columns the histograms need.
+The histogram fills go through a small C++ helper (`FillN` on buffer addresses): PyROOT keeps a reference to every array passed to
+`FillN` (~22 MB per histogram and candidate on a 1.5M-entry tree, 5 GB for 5 candidates). Each plan still gets its
 own output files under its own `outdir` (so the per-candidate model directories stay independent, and a candidate's file
 holds only its own set); the result of every plan is bin-identical to `refill()` with that plan alone. The template
 histograms are read once per input and the entries/sum of weights are booked in the same loop.
@@ -84,6 +91,12 @@ histograms are read once per input and the entries/sum of weights are booked in 
 process with one thread (`OPENBLAS_NUM_THREADS=1`); `jobs` is capped at 8 (keep it small: the machine rules of the
 repository allow 20 cores in total). The result of each candidate is the one `selection_test` gives for it alone (the same
 `result.json` in `<workdir>`), identical for `jobs=1` and `jobs>1`.
+
+**Statistics of a check.** A check always uses the **full input trees**; there is no thinning option here (thinning, i.e.
+`max_entries` of `optimize_selection`, is a speed device for the scan only). A limit from thinned signal differs slightly from the
+full one (the efficiency of a tight cut is estimated from fewer events): for the 5 best candidates of the r0103 mumem benchmark the
+expected limits are 13.20 / 13.36 / 13.20 / 13.52 / 13.52 with the full signal and 13.20 / 13.28 / 13.20 / 13.44 / 13.44 with the first
+100000 signal entries (scale 28.46), i.e. up to 0.6% lower, with the same candidates and inputs.
 
 ## Python
 

@@ -262,6 +262,30 @@ class BatchedRefill(unittest.TestCase):
         # the t0err histogram is verified once per input and agrees
         self.assertIn("t0err", reps[0][0]["sets"][0]["refilled"])
 
+    def test_trees_false_writes_no_tree_and_the_same_histograms(self):
+        files = [self.src, self.src2]
+        specs = [dict(in_set=40, out_set=70, cut="trk_t0 > 700"), dict(in_set=40, out_set=71, cut="trk_qual > 2.")]  # 71: nothing passes
+        out = {}
+        for trees in (True, False):
+            out[trees] = rf.refill_multi(files, [dict(outdir=os.path.join(self.dir.name, f"t{trees}"), specs=specs, keep="minimal",
+                                                      trees=trees)], base_dir=self.base)[0]
+        for ra, rb in zip(out[True], out[False]):
+            ta, tb = tree_of(ra["output"]), tree_of(rb["output"])
+            self.assertIn("Ana/Hist/trs_70/tree", ta)
+            self.assertNotIn("Ana/Hist/trs_70/tree", tb)
+            self.assertNotIn("Ana/Hist/trs_70", tb)
+            self.assertEqual({k: v for k, v in ta.items() if "/trs_7" not in k}, tb)
+            self.assertEqual(ra["sets"], rb["sets"])
+            fa, fb = ROOT.TFile.Open(ra["output"]), ROOT.TFile.Open(rb["output"])
+            for o in (70, 71):
+                for h in ra["sets"][0]["refilled"]:
+                    x, y = fa.Get(f"Ana/Hist/trk_{o}/{h}"), fb.Get(f"Ana/Hist/trk_{o}/{h}")
+                    self.assertEqual([x.GetBinContent(i) for i in range(x.GetNcells())],
+                                     [y.GetBinContent(i) for i in range(y.GetNcells())], (o, h))
+            fa.Close()
+            fb.Close()
+        self.assertEqual(out[False][0]["sets"][1]["entries_out"], 0)
+
     def test_plan_errors_are_raised_before_anything_is_written(self):
         out = os.path.join(self.dir.name, "e")
         plans = [dict(outdir=out + "1", specs=[dict(in_set=40, out_set=50, cut="1")]),
@@ -328,6 +352,14 @@ class ParallelChecks(unittest.TestCase):
         self.assertNotIn("Ana/Hist/trk_10", sig)                                       # the signal has no tail: not kept
         full = tree_of(os.path.join(self.dir.name, "one0", "hists", "dio", "ConvAna.cnv_ana.dio.root"))
         self.assertIn("Ana/Hist/trk_99/MC_GenE", full)
+        # checks write no selected tree by default (histograms only; the limit is the same as with the tree: full statistics)
+        self.assertNotIn("Ana/Hist/trs_41/tree", got)
+        self.assertNotIn("Ana/Hist/trs_41/tree", sig)
+        self.assertIn("Ana/Hist/trs_41/tree", full)
+        withtree = st.check_candidates(self.cfg, [dict(workdir=os.path.join(self.dir.name, "wt"), cut=self.cuts[1])], "40", "41",
+                                       jobs=1, trees=True, **self.opts)[0]
+        self.assertIn("Ana/Hist/trs_41/tree", tree_of(os.path.join(self.dir.name, "wt", "hists", "dio", "ConvAna.cnv_ana.dio.root")))
+        self.assertEqual(self.keys(withtree), self.keys(serial[1]))
 
     def test_errors_are_per_candidate_and_jobs_are_capped(self):
         cands = [dict(workdir=os.path.join(self.dir.name, "g"), cut="trk_t0 > 900"),

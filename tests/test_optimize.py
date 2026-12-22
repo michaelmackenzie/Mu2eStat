@@ -2,6 +2,7 @@
 
 Run: python -m unittest tests.test_optimize   (in the Combine environment; see AGENTS.md)."""
 
+import glob
 import json
 import math
 import os
@@ -465,6 +466,12 @@ class Task(ToyBase):
             self.assertEqual(res["status"], "success", res["message"])
             self.assertIn("limit_exp_0_c1", res["metadata"], res["metadata"].get("warnings"))
             self.assertGreater(res["metadata"]["limit_exp_0"], 0.)
+            self.assertEqual(res["metadata"]["check_statistics"], "full input trees")       # no max_entries: nothing thinned
+            files = glob.glob(os.path.join(wd, "check_c1", "hists", "**", "*.root"), recursive=True)
+            self.assertTrue(files)
+            for f in files:                                                                 # checks write no selected tree
+                with uproot.open(f) as u:
+                    self.assertFalse([k for k in u.keys() if "/trs_" in k], f)
 
 
 @needs

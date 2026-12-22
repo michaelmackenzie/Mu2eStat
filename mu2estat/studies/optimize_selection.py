@@ -178,6 +178,9 @@ def optimize_selection(model, workdir, variables="", in_set="", window="", obser
                             f"{d['channel']}/{d['process']} ({d['reason']})" for d in r["metadata"][key]))
             else:
                 warnings.append(f"check of candidate {c['rank']} failed: {r['message']}")
+        thinned = sorted(n for n, t in ds.info["thinning"].items() if t.get("entries_used", 0) < t.get("entries_total", 0))
+        meta["check_statistics"] = ("full input trees" + (f" (the scan thinned {', '.join(thinned)}; the checks do not)"
+                                                           if thinned else ""))
         done = [c for c in cands if c.get("check", {}).get("limit_exp_0") is not None]
         if done:
             best = min(done, key=lambda c: c["check"]["limit_exp_0"])
