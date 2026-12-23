@@ -1,5 +1,12 @@
 # History
 
+- **2026-12-22**: version 0.4.0. Tree refill and `selection_test` with minimal-copy, batched and parallel checks; cut optimizer
+  `optimize_selection` with a fixed preselection (default: the legacy optimize_selection_fast.C cuts, `flavour`), conditions on
+  window/veto cuts, weight-preserving thinning (`max_entries`), legacy-style outputs (ROC PNGs, cut validation, tree cross-check,
+  text summaries) and a fast check stage (full statistics, bounded memory); config_builder `empty_process` (drop | error, fit
+  ranges narrowed to the window when only the window has entries); mumep_ana statistics methods (entry below; bias_test
+  `skip_bad_fits` default 0). Needs Mu2eEvtAna a56f3b9 or later for the `trk_dt` alias.
+
 - **2026-12-22**: mumep_ana generic pieces ported (status item 9): tasks `cut_and_count`, `hybrid_limits` (and `significance --param
   method=hybridnew`), `bias_scan`, the `plot_combine_fits.C` statistics and figure in `bias_test`, and POI selection
   (`poi`, `other_pois`, `all_pois`) in the limit, significance and bias studies. Models with several POIs: the other POIs were

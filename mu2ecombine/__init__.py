@@ -21,7 +21,7 @@ from .model import Model, ModelError, observable
 from .narrow import narrow_model
 from .counting import counting_model, window, window_kappas
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = ["convolved", "rebin2_to", "rebin_to", "replace_tail", "roll", "total", "transformed", "transformed2",
            "unroll", "InputError", "Mu2eEvtAnaFile", "Sample",
